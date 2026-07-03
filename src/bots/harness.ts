@@ -1,6 +1,6 @@
 import { createEngine } from "../engine/engine";
 import { GOODS } from "../engine/types";
-import type { SimConfig } from "../engine/types";
+import type { GameState, SimConfig } from "../engine/types";
 import { generateMap } from "../engine/map";
 import type { Bot, BotContext, CityRules } from "./types";
 
@@ -118,5 +118,109 @@ export function runBotSim(
     travels,
     rationaleCounts,
     sampleRationales,
+  };
+}
+
+/** En bot + dess handlar-id i en fler-bot-körning. Array-ordningen = turordning. */
+export interface BotEntry {
+  id: string;
+  bot: Bot;
+}
+
+/** Resultatet av en fler-bot-körning: per-bot-resultat + slut-state för inspektion. */
+export interface MultiBotResult {
+  results: Record<string, BotResult>;
+  engine: ReturnType<typeof createEngine>;
+  finalState: GameState;
+}
+
+/**
+ * Kör FLERA botar mot EN delad engine (0.5 "Rivalen") — så de KONKURRERAR om
+ * samma lägen och samma marknader. Determinism per seed.
+ *
+ * Turordning: botarna beslutar i array-ordning INOM varje tick, och varje bots
+ * åtgärder appliceras direkt innan nästa bot ser tillståndet. En bot som väljer
+ * SENARE ser alltså redan de städer som grundats tidigare denna tick och tvingas
+ * till näst-bäst (test:contested-locations). Sätt entries[0] = den som väljer först.
+ */
+export function runMultiBotSim(
+  config: SimConfig,
+  entries: BotEntry[],
+  ticks: number,
+): MultiBotResult {
+  const engine = createEngine(config);
+  const ctxById = new Map(entries.map((e) => [e.id, buildBotContext(config, e.id)]));
+  const trackers = new Map<
+    string,
+    { trades: number; travels: number; counts: Record<string, number>; samples: string[] }
+  >(entries.map((e) => [e.id, { trades: 0, travels: 0, counts: {}, samples: [] }]));
+
+  for (let t = 0; t < ticks; t++) {
+    for (const { id, bot } of entries) {
+      // Färskt tillstånd per bot: den som agerar senare ser tidigares drag (turordning).
+      const state = engine.getState();
+      const decision = bot.decide(state, ctxById.get(id)!);
+      const tr = trackers.get(id)!;
+      for (const action of decision.actions) {
+        engine.applyAction(action);
+        if (action.type === "buy" || action.type === "sell") tr.trades++;
+        if (action.type === "travel") tr.travels++;
+      }
+      if (decision.actions.length > 0) {
+        const key = decision.rationale.replace(/[\d.]+/g, "#");
+        tr.counts[key] = (tr.counts[key] ?? 0) + 1;
+        if (tr.samples.length < 12) tr.samples.push(`t${t}: ${decision.rationale}`);
+      }
+    }
+    engine.tick();
+  }
+
+  const finalState = engine.getState();
+  const results: Record<string, BotResult> = {};
+  for (const { id } of entries) {
+    const tr = trackers.get(id)!;
+    results[id] = {
+      ...evaluateTrader(config, finalState, id),
+      trades: tr.trades,
+      travels: tr.travels,
+      rationaleCounts: tr.counts,
+      sampleRationales: tr.samples,
+    };
+  }
+  return { results, engine, finalState };
+}
+
+/**
+ * Beräknar en handlares slutresultat (kassa + last + transit + byggnader) ur ett
+ * färdigt tillstånd. Delad bokföring för fler-bot-körningar (samma modell som
+ * runBotSim: mark-to-market på last/transit, byggnader till anskaffningsvärde).
+ */
+function evaluateTrader(
+  config: SimConfig,
+  final: GameState,
+  traderId: string,
+): Pick<BotResult, "finalCash" | "netWorth"> {
+  const me = final.traders.find((tr) => tr.id === traderId)!;
+  const here = final.cities.find((c) => c.id === me.location);
+  const cargoValue = here ? GOODS.reduce((sum, g) => sum + me.cargo[g] * here.prices[g], 0) : 0;
+
+  let inTransitValue = 0;
+  for (const r of final.routes) {
+    if (r.ownerId !== traderId || !r.delivery) continue;
+    const dest = final.cities.find((c) => c.id === r.delivery!.dest);
+    if (dest) inTransitValue += r.delivery.quantity * dest.prices[r.delivery.good];
+  }
+
+  let buildingValue = 0;
+  for (const b of final.buildings) {
+    if (b.ownerId !== traderId) continue;
+    const bookLevels = Math.max(b.level, b.pendingLevel);
+    const costs = config.investment.costs[b.good];
+    for (let i = 0; i < bookLevels; i++) buildingValue += costs[i];
+  }
+
+  return {
+    finalCash: me.cash,
+    netWorth: me.cash + cargoValue + inTransitValue + buildingValue,
   };
 }

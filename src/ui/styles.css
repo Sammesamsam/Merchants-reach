@@ -527,6 +527,38 @@ body {
 .log-invest {
   border-left-color: var(--gold);
 }
+.log-rival {
+  border-left-color: #9b6ee8;
+}
+
+/* ---- Rivalen (0.5) ---- */
+.mv-toolbar .stat.mv-rival .stat-value {
+  color: #c9b3ff;
+}
+.stat-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.stat-sub.lead-good {
+  color: var(--green);
+}
+.stat-sub.lead-bad {
+  color: var(--red);
+}
+.mv-rival-event {
+  position: absolute;
+  left: 10px;
+  bottom: 44px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(40, 26, 70, 0.85);
+  border: 1px solid #9b6ee8;
+  color: #e7dcff;
+  font-size: 12px;
+  pointer-events: none;
+}
 
 /* ---- Investeraren (0.3) ---- */
 .float-dividend {

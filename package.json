@@ -24,6 +24,9 @@
     "test:founding-rules": "vitest run founding",
     "test:geography-matters": "vitest run geography",
     "test:no-island": "vitest run geography -t no-island",
+    "test:ai-plays-fair": "vitest run rival -t plays-fair",
+    "test:ai-is-alive": "vitest run rival -t is-alive",
+    "test:contested-locations": "vitest run contested",
     "scenario": "tsx src/scenario/runner.ts",
     "tune": "tsx src/bots/tune.ts",
     "analyze": "tsx src/telemetry/analyze.ts"

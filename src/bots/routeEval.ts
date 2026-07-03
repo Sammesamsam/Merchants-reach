@@ -18,9 +18,16 @@ export function candidateKey(c: RouteCandidate): string {
  * Räknar upp alla varuspecifika kandidatrutter (stadspar × vara).
  * Paren är oordnade (A-B, inte både A-B och B-A) — rutten är bidirektionell och
  * handlaren väljer riktning per leverans. Deterministisk ordning (id stigande).
+ *
+ * `allowedIds` (0.5): begränsa till en delmängd städer (t.ex. de EGNA i ett
+ * fler-spelar-parti) så en bot inte handlar inne i en rivals nätverk. Utelämnad =
+ * alla städer (enspelarläge/bakåtkompat).
  */
-export function enumerateCandidates(state: GameState): RouteCandidate[] {
-  const ids = state.cities.map((c) => c.id).sort();
+export function enumerateCandidates(state: GameState, allowedIds?: ReadonlySet<string>): RouteCandidate[] {
+  const ids = state.cities
+    .map((c) => c.id)
+    .filter((id) => !allowedIds || allowedIds.has(id))
+    .sort();
   const out: RouteCandidate[] = [];
   for (let i = 0; i < ids.length; i++) {
     for (let j = i + 1; j < ids.length; j++) {

@@ -59,7 +59,7 @@ export interface Dividend {
 export interface LogEntry {
   tick: number;
   text: string;
-  kind: "delivery" | "activate" | "intervene" | "shock" | "invest";
+  kind: "delivery" | "activate" | "intervene" | "shock" | "invest" | "rival";
 }
 
 const HISTORY_LEN = 160;

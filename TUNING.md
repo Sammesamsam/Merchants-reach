@@ -300,3 +300,26 @@ djupaste bristen (spannmål) komprimerar minst; inga hårda tak-pegs i steady st
   (GreedyBot-regressionen oförändrad: 78 691). Inga prisparameterändringar.
   **Tuning:** structure-testet använder 2 rutter (knappt kapital), intervention-testet
   kapacitet 1 (knapp kapacitet gör prioritering meningsfull). Se "Skill-gap" ovan.
+- **M5 (prototyp 0.5 — Rivalen):** AI-motståndare (RivalBot) som konkurrerar om
+  stadsplatser och handel — byggd genom att ORKESTRERA befintliga botar, ingen ny
+  bot-AI. `RivalBot = FounderBot` (geografisk platsvärdering) + `InvestorBot` (rutter +
+  byggnader efter grundning), via ny hook `makePostFoundingBot()` i `FounderBotBase`.
+  Parametrar: `targetCities = 3`, `numRoutes = 3`, `warmup = 300`.
+  **Ny geografi-regel — startskydd (`startExclusionRadius = 8`, mot `exclusionRadius = 5`):**
+  en spelares FÖRSTA stad (`isCapital`) radierar en större spärrzon mot RIVALENS
+  grundningar (men inte mot ens egna). Egna städer använder alltid normal ensamrätt (5),
+  så 0.4:s enspelarbeteende är exakt bevarat (klassiska städer har `owner === undefined`).
+  Rutt-botarna är nu ägar-medvetna: `RouteOwnerBot`/`InvestorBot` handlar bara i egna
+  städer (`owner === undefined || owner === myId`) — `enumerateCandidates` tar valfritt
+  id-filter. **Ny testinfra:** `runMultiBotSim()` kör flera botar på EN delad motor,
+  sekventiellt inom varje tick (turordning = arrayordning; senare väljare ser tidigare
+  grundade städer). **test:ai-plays-fair** — FounderBot + RivalBot 1500 tickar: båda
+  kassa ≥ 0, rival ≤ 3 städer, alla stadspar ≥ ensamrätt, korsägda huvudstäder ≥
+  startskydd; determinism (två identiska körningar → identisk netWorth + identiska
+  positioner). **test:ai-is-alive** — RivalBot solo 3000 tickar (start 100 000): grundar
+  3 städer, öppnar 3 rutter, positiv netWorth på alla tre seeds (seed1 = 304 785,
+  seed2 = 589 193, seed3 = 994 936). **test:contested-locations** — bevisar att FounderBot
+  och RivalBot vill ha SAMMA topplats solo; i delad motor får FÖRSTA väljaren den och
+  SISTA tvingas till näst bästa (≥ spärr bort, lägre/lika siteValue); även omvänd
+  turordning. Determinism bevarad (GreedyBot-regressionen oförändrad). Inga
+  prisparameterändringar. Total testsvit: 94 gröna (17 filer).

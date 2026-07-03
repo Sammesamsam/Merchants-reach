@@ -25,6 +25,8 @@ const SHORTAGE_SIGNAL = 0.5;
  */
 export abstract class RouteOwnerBot implements Bot {
   protected activated = false;
+  /** Handlar-id (sätts vid första decide). Rutt-kandidater begränsas till EGNA städer. */
+  protected ownerId = "";
   private readonly observed = new Map<string, { sum: number; count: number }>();
   private candidateCache: RouteCandidate[] = [];
 
@@ -34,6 +36,7 @@ export abstract class RouteOwnerBot implements Bot {
   ) {}
 
   decide(state: GameState, ctx: BotContext): BotDecision {
+    this.ownerId = ctx.myId;
     if (!this.activated) {
       if (state.tick < this.warmup) {
         this.observe(state, ctx);
@@ -57,8 +60,18 @@ export abstract class RouteOwnerBot implements Bot {
     return this.postActivation(state, ctx);
   }
 
+  /**
+   * Städer boten får rutta mellan (0.5): egna (owner === myId) samt klassiska
+   * (owner === undefined, enspelarläge). Utesluter en rivals nätverk i ett parti.
+   */
+  private ownedIds(state: GameState): ReadonlySet<string> {
+    return new Set(
+      state.cities.filter((c) => c.owner === undefined || c.owner === this.ownerId).map((c) => c.id),
+    );
+  }
+
   private observe(state: GameState, ctx: BotContext): void {
-    if (this.candidateCache.length === 0) this.candidateCache = enumerateCandidates(state);
+    if (this.candidateCache.length === 0) this.candidateCache = enumerateCandidates(state, this.ownedIds(state));
     for (const c of this.candidateCache) {
       const m = estimateRouteMargin(state, ctx, c.from, c.to, c.good);
       if (!Number.isFinite(m)) continue;
@@ -70,7 +83,7 @@ export abstract class RouteOwnerBot implements Bot {
   }
 
   protected candidates(state: GameState): RouteCandidate[] {
-    if (this.candidateCache.length === 0) this.candidateCache = enumerateCandidates(state);
+    if (this.candidateCache.length === 0) this.candidateCache = enumerateCandidates(state, this.ownedIds(state));
     return this.candidateCache;
   }
 
@@ -308,6 +321,9 @@ export class InvestorBot extends RouteOwnerBot {
       | null = null;
 
     for (const city of state.cities) {
+      // Investera bara i EGNA städer (0.5): aldrig i en rivals (klassiska
+      // förplacerade i enspelarläge har owner undefined = tillåtet).
+      if (city.owner !== undefined && city.owner !== ctx.myId) continue;
       for (const g of GOODS) {
         // Princip 1: bara native-varor (din produktionsedge).
         if (!isNativeGood(ctx, city.id, g)) continue;

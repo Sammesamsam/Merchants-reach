@@ -1,5 +1,5 @@
 import { GOODS } from "../engine/types";
-import type { Action, GameState } from "../engine/types";
+import type { GameState } from "../engine/types";
 import { Rng } from "../engine/rng";
 import { profileFromHinterland, tileDistance } from "../engine/map";
 import type { Bot, BotContext, BotDecision } from "./types";
@@ -18,14 +18,23 @@ import { RouteOnlyBot } from "./routeBots";
  */
 abstract class FounderBotBase implements Bot {
   private foundings = 0;
-  private readonly routeBot: RouteOnlyBot;
+  private readonly postBot: Bot;
 
   constructor(
     protected readonly targetCities: number,
     numRoutes: number,
     warmup: number,
   ) {
-    this.routeBot = new RouteOnlyBot(numRoutes, warmup);
+    this.postBot = this.makePostFoundingBot(numRoutes, warmup);
+  }
+
+  /**
+   * Boten som tar över EFTER grundandet. Default: RouteOnlyBot (rutter, ingen
+   * investering) — så FounderBot/RandomFounderBot isolerar just PLATSVALET.
+   * RivalBot (0.5) överlagrar detta med en InvestorBot (rutter + byggnader).
+   */
+  protected makePostFoundingBot(numRoutes: number, warmup: number): Bot {
+    return new RouteOnlyBot(numRoutes, warmup);
   }
 
   decide(state: GameState, ctx: BotContext): BotDecision {
@@ -44,7 +53,7 @@ abstract class FounderBotBase implements Bot {
       // Ingen giltig plats eller slut på kassa → sluta försöka grunda, gå till rutter.
       this.foundings = this.targetCities;
     }
-    return this.routeBot.decide(state, ctx);
+    return this.postBot.decide(state, ctx);
   }
 
   /** Väljer nästa grundningsläge (subklassernas skillnad), eller null om inget dugligt. */
@@ -61,14 +70,22 @@ abstract class FounderBotBase implements Bot {
     if (!map || !F) return false;
     if (x < 0 || y < 0 || x >= map.width || y >= map.height) return false;
     if (map.tiles[y * map.width + x].terrain === "water") return false;
+    // Startskydd (0.5): en rivals HUVUDSTAD (isCapital) radierar en större zon;
+    // egna städer och rivalers senare städer använder vanlig exclusionRadius.
+    const startExcl = F.startExclusionRadius ?? F.exclusionRadius;
     let own = 0;
     let inReach = false;
     for (const c of state.cities) {
       if (!c.pos) continue;
+      // Klassiska (owner===undefined) städer räknas som egna (enspelar-bakåtkompat).
+      const mine = c.owner === undefined || c.owner === ctx.myId;
+      const effExcl = !mine && c.isCapital ? startExcl : F.exclusionRadius;
       const d = tileDistance(x, y, c.pos.x, c.pos.y);
-      if (d < F.exclusionRadius) return false; // för nära någon stad
-      own++;
-      if (d <= F.rangeRadius) inReach = true;
+      if (d < effExcl) return false; // för nära någon stad (startskydd/ensamrätt)
+      if (mine) {
+        own++;
+        if (d <= F.rangeRadius) inReach = true;
+      }
     }
     return own === 0 || inReach;
   }

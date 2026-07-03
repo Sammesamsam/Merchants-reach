@@ -16,9 +16,15 @@ import { generateMap, profileFromHinterland, tileDistance, RESOURCE_YIELD } from
 import type { GameMap } from "../engine/map";
 import { BuildingLedger } from "../telemetry/buildingLedger";
 import type { BuildingStat, LedgerEvent } from "../telemetry/buildingLedger";
+import { buildBotContext } from "../bots/harness";
+import { RivalBot } from "../bots/rivalBot";
+import type { Bot, BotContext } from "../bots/types";
 import { PLAYER_ID, goodLabel, type Arrival, type Dividend, type LogEntry } from "./game";
 
 export const MAP_START_CASH = 60_000;
+
+/** AI-motståndaren (0.5 "Rivalen"): egen kassa/städer/rutter, samma regler. */
+export const RIVAL_ID = "rival";
 
 /** Förhandsvisning av ett grundningsläge (för UI:t innan köp). */
 export interface SitePreview {
@@ -54,13 +60,22 @@ export class MapController {
   private ledger: BuildingLedger;
   private _ledgerEvents: LedgerEvent[] = [];
   private routeSeq = 0;
+  /** AI-motståndaren + dess publika kontext (0.5). Kör ett drag per tick. */
+  private rivalBot: Bot;
+  private rivalCtx: BotContext;
+  private _lastRivalEvent: string | null = null;
 
   constructor(seed = 1) {
     this.config = createMapConfig(seed);
-    this.config.traders = [{ id: PLAYER_ID, startCash: MAP_START_CASH, startCity: "" }];
+    this.config.traders = [
+      { id: PLAYER_ID, startCash: MAP_START_CASH, startCity: "" },
+      { id: RIVAL_ID, startCash: MAP_START_CASH, startCity: "" },
+    ];
     this.map = generateMap(this.config.seed, this.config.map!);
     this.engine = new Engine(this.config);
     this.ledger = new BuildingLedger(this.config, PLAYER_ID);
+    this.rivalBot = new RivalBot();
+    this.rivalCtx = buildBotContext(this.config, RIVAL_ID);
     this.snapshot();
   }
 
@@ -80,13 +95,72 @@ export class MapController {
     return state.traders.find((t) => t.id === PLAYER_ID)?.cash ?? 0;
   }
 
-  /** Städer spelaren grundat (i enspelarläge: alla städer på kartan). */
+  /** Städer spelaren grundat (klassiska utan ägare räknas som egna för bakåtkompat). */
   ownCities(state = this.state) {
-    return state.cities.filter((c) => c.pos);
+    return state.cities.filter((c) => c.pos && (c.owner === PLAYER_ID || c.owner === undefined));
+  }
+
+  /** AI-motståndarens grundade städer (0.5). */
+  rivalCities(state = this.state) {
+    return state.cities.filter((c) => c.pos && c.owner === RIVAL_ID);
+  }
+
+  /** AI-motståndarens rutter (0.5). */
+  rivalRoutes(state = this.state): RouteState[] {
+    return state.routes.filter((r) => r.ownerId === RIVAL_ID);
+  }
+
+  /** Senaste notabla rival-händelse för rival-panelen ("Rivalen grundade …"). */
+  get lastRivalEvent(): string | null {
+    return this._lastRivalEvent;
+  }
+
+  /** Rivalens nettoförmögenhet (kapplöpningskänsla — relativ jämförelse i UI:t). */
+  rivalNetWorth(state = this.state): number {
+    const r = state.traders.find((t) => t.id === RIVAL_ID);
+    let nw = r ? r.cash : 0;
+    for (const rt of state.routes) {
+      if (rt.ownerId !== RIVAL_ID || !rt.delivery) continue;
+      const dest = state.cities.find((c) => c.id === rt.delivery!.dest);
+      if (dest) nw += rt.delivery.quantity * dest.prices[rt.delivery.good];
+    }
+    for (const b of state.buildings) {
+      if (b.ownerId === RIVAL_ID) nw += this.bookValue(b);
+    }
+    return nw;
+  }
+
+  /**
+   * AI-motståndaren agerar ETT drag (0.5): samma regler, egen kassa. Körs i början
+   * av varje tick (efter spelarens redan applicerade drag → människan "först").
+   * Notabla händelser (ny stad/rutt) plockas upp för rival-panelen och loggen.
+   * Deterministiskt: boten läser bara publik state, konsumerar ingen engine-RNG.
+   */
+  private runRival(): void {
+    const before = this.engine.getState();
+    const citiesBefore = before.cities.length;
+    const routesBefore = before.routes.filter((r) => r.ownerId === RIVAL_ID).length;
+    const decision = this.rivalBot.decide(before, this.rivalCtx);
+    for (const a of decision.actions) this.engine.applyAction(a);
+    if (decision.actions.length === 0) return;
+    const after = this.engine.getState();
+    if (after.cities.length > citiesBefore) {
+      const nc = after.cities[after.cities.length - 1];
+      this._lastRivalEvent = `Rivalen grundade ${this.cityName(nc.id)}`;
+      this.pushLog({ tick: after.tick, kind: "rival", text: this._lastRivalEvent });
+    }
+    const routesAfter = after.routes.filter((r) => r.ownerId === RIVAL_ID).length;
+    if (routesAfter > routesBefore) {
+      this._lastRivalEvent = `Rivalen öppnade ${routesAfter - routesBefore} rutt(er)`;
+      this.pushLog({ tick: after.tick, kind: "rival", text: this._lastRivalEvent });
+    }
   }
 
   /** Ett simuleringssteg. Returnerar leveranser + utdelningar för dopamin-feedback. */
   tick(): { arrivals: Arrival[]; dividends: Dividend[] } {
+    // AI-motståndaren gör sitt drag INNAN tick:en (människans redan applicerade drag
+    // gäller — turordning: människan först, rivalen sedan). Deterministiskt per seed.
+    this.runRival();
     const before = this.engine.getState();
     const landing = before.routes
       .filter((r) => r.ownerId === PLAYER_ID && r.delivery && r.delivery.arrivalIn === 1)
@@ -174,16 +248,23 @@ export class MapController {
       return base;
     }
     const own = this.ownCities(state);
+    // Ensamrätt/startskydd (0.5) gäller mot ALLA städer: en rivals HUVUDSTAD
+    // (isCapital) radierar den större startExclusionRadius (sabotage-skydd), övriga
+    // städer den vanliga exclusionRadius.
+    const startExcl = f.startExclusionRadius ?? f.exclusionRadius;
     let tooClose = false;
-    for (const c of own) {
-      if (c.pos && tileDistance(x, y, c.pos.x, c.pos.y) < f.exclusionRadius) {
+    for (const c of state.cities) {
+      if (!c.pos) continue;
+      const isRivalCapital = c.owner !== PLAYER_ID && c.owner !== undefined && c.isCapital === true;
+      const eff = isRivalCapital ? startExcl : f.exclusionRadius;
+      if (tileDistance(x, y, c.pos.x, c.pos.y) < eff) {
         tooClose = true;
         break;
       }
     }
     base.tooClose = tooClose;
     if (tooClose) {
-      base.reason = "För nära en befintlig stad (ensamrätt)";
+      base.reason = "För nära en befintlig stad (ensamrätt/startskydd)";
       return base;
     }
     if (own.length > 0) {

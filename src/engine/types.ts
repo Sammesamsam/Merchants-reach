@@ -105,6 +105,13 @@ export interface FoundingConfig {
   rangeRadius: number;
   /** Ensamrätts-radie (tiles): ingen ny stad närmare NÅGON existerande stad. */
   exclusionRadius: number;
+  /**
+   * Startskydd (0.5 "Rivalen"): ensamrätts-radie kring varje spelares FÖRSTA stad.
+   * Ska vara > exclusionRadius → en aggressiv grannstart är möjlig men en sabotage-
+   * nära start intill någons huvudstad är omöjlig (designdoc §12). Utelämnad =
+   * faller tillbaka på exclusionRadius (enspelarläge/bakåtkompat, 0.4).
+   */
+  startExclusionRadius?: number;
   /** Skörderadie (tiles): resursnoder inom denna radie bildar produktionsprofilen. */
   harvestRadius: number;
   /** Fast startbefolkning för grundade städer (ingen tillväxt i 0.4). */
@@ -230,6 +237,10 @@ export interface CityState {
   prices: GoodMap;
   /** Position på kartan (0.4). Utelämnad i kartlöst "classic mode". */
   pos?: { x: number; y: number };
+  /** Ägare som grundat staden (0.5). Utelämnad för klassiska (förplacerade) städer. */
+  owner?: string;
+  /** Sant om staden är ägarens FÖRSTA (huvudstaden) — bär startskyddszonen (0.5). */
+  isCapital?: boolean;
 }
 
 /** Muterbart tillstånd för en handlare under simuleringen. */

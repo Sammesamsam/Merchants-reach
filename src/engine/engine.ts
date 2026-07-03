@@ -112,6 +112,8 @@ export class Engine {
   private readonly map: GameMap | null;
   /** Vem som grundat varje stad (0.4). city-id → ägar-id. Klassiska städer saknas här. */
   private readonly foundedBy: Map<string, string> = new Map();
+  /** Varje ägares FÖRSTA grundade stad (0.5). ägar-id → city-id. Bär startskyddszonen. */
+  private readonly firstCityByOwner: Map<string, string> = new Map();
 
   constructor(config: SimConfig) {
     this.config = config;
@@ -183,6 +185,8 @@ export class Engine {
         shortage: { ...c.shortage },
         prices: { ...c.prices },
         pos: c.pos ? { x: c.pos.x, y: c.pos.y } : undefined,
+        owner: c.owner,
+        isCapital: c.isCapital,
       })),
       traders: this.state.traders.map((t) => ({
         id: t.id,
@@ -268,6 +272,11 @@ export class Engine {
     return this.map;
   }
 
+  /** Ägaren till en grundad stad (0.5), eller undefined för klassiska/okända städer. */
+  ownerOfCity(cityId: string): string | undefined {
+    return this.foundedBy.get(cityId);
+  }
+
   private route(id: string): RouteState | undefined {
     return this.state.routes.find((r) => r.id === id);
   }
@@ -299,12 +308,22 @@ export class Engine {
     if (map.tiles[y * map.width + x].terrain === "water") return;
 
     // Ensamrätt mot ALLA städer med position; räckvidd mot EGNA städer.
+    // Startskydd (0.5): en ANNAN spelares FÖRSTA stad radierar en större zon
+    // (startExclusionRadius) → sabotage-nära start intill en rivals huvudstad är
+    // omöjlig, men aggressiv grannstart intill en senare stad (exclusionRadius) är
+    // laglig. Mot EGNA städer gäller alltid vanlig exclusionRadius (0.4-beteende
+    // oförändrat i enspelarläge — startskyddet är enbart ett mellanspelar-skydd).
+    const startExcl = founding.startExclusionRadius ?? founding.exclusionRadius;
     let ownCityCount = 0;
     for (const c of this.state.cities) {
       if (!c.pos) continue;
+      const cityOwner = this.foundedBy.get(c.id);
+      const sameOwner = cityOwner === ownerId;
+      const isRivalCapital = !sameOwner && cityOwner !== undefined && this.firstCityByOwner.get(cityOwner) === c.id;
+      const effExcl = isRivalCapital ? startExcl : founding.exclusionRadius;
       const d = tileDistance(x, y, c.pos.x, c.pos.y);
-      if (d < founding.exclusionRadius) return; // för nära en existerande stad
-      if (this.foundedBy.get(c.id) === ownerId) ownCityCount++;
+      if (d < effExcl) return; // för nära en existerande stad (startskydd/ensamrätt)
+      if (sameOwner) ownCityCount++;
     }
     if (ownCityCount > 0) {
       const inReach = this.state.cities.some(
@@ -340,8 +359,13 @@ export class Engine {
       market = initMarket(mid, cfg.startInventory, this.config.basePrices);
       this.state.markets.push(market);
     }
-    this.state.cities.push(initCityState(cfg, market));
+    const cityState = initCityState(cfg, market);
+    const isFirst = !this.firstCityByOwner.has(ownerId);
+    cityState.owner = ownerId;
+    cityState.isCapital = isFirst;
+    this.state.cities.push(cityState);
     this.foundedBy.set(cfg.id, ownerId);
+    if (isFirst) this.firstCityByOwner.set(ownerId, cfg.id);
     const nat = new Set<Good>();
     for (const g of GOODS) if ((cfg.production[g] ?? 0) > 0) nat.add(g);
     for (const r of cfg.refineries) nat.add(r.output);
@@ -782,33 +806,32 @@ export class Engine {
     }
   }
 
-  /** Sänka: en andel av lagret försvinner varje tick (spoilage/förslitning). Marknadsnivå. */
-  private decay(market: MarketState): void {
+  /** Sänka: en andel av lagret försvinner varje tick (spoilage/förslitning). */
+  private decay(city: MarketState): void {
     const rate = this.config.decayRate;
     if (rate <= 0) return;
     for (const g of GOODS) {
-      market.inventory[g] *= 1 - rate;
+      city.inventory[g] *= 1 - rate;
     }
   }
 
   /**
-   * Prisuppdatering (§4), nu på MARKNADSNIVÅ (§8 v0.2):
+   * Prisuppdatering (§4):
    *   targetPrice = basePrice * clamp(desiredStock / currentStock, floor, ceil)
    *   price += (targetPrice - price) * convergenceRate
-   * Lågt lager → hög kvot → högt pris (brist driver priset uppåt). desiredStock är
-   * aggregerad över marknadens medlemsstäder (i 1:1-läget en stad).
+   * Lågt lager → hög kvot → högt pris (brist driver priset uppåt).
    */
-  private updatePrices(market: MarketState): void {
+  private updatePrices(city: MarketState): void {
     const { basePrices, convergenceRate, priceFloorFactor, priceCeilFactor } = this.config;
-    const desired = this.desiredStock.get(market.id)!;
+    const desired = this.desiredStock.get(city.id)!;
     for (const g of GOODS) {
       const base = basePrices[g];
-      const stock = market.inventory[g];
+      const stock = city.inventory[g];
       // Undvik division med noll: tomt lager → maximal knapphet.
       const ratio = stock > 1e-6 ? desired[g] / stock : priceCeilFactor;
       const clamped = Math.min(priceCeilFactor, Math.max(priceFloorFactor, ratio));
       const targetPrice = base * clamped;
-      market.prices[g] += (targetPrice - market.prices[g]) * convergenceRate;
+      city.prices[g] += (targetPrice - city.prices[g]) * convergenceRate;
     }
   }
 }

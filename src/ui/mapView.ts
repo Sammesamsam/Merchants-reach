@@ -67,6 +67,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
         <div class="stat"><span class="stat-label">Nettoförmögenhet</span><span class="stat-value" id="mv-networth">—</span></div>
         <div class="stat"><span class="stat-label">Kassa</span><span class="stat-value" id="mv-cash">—</span></div>
         <div class="stat"><span class="stat-label">Dag</span><span class="stat-value" id="mv-day">0</span></div>
+        <div class="stat mv-rival"><span class="stat-label">★ Rivalen</span><span class="stat-value" id="mv-rival-nw">—</span><span class="stat-sub" id="mv-rival-lead"></span></div>
       </div>
       <div class="mv-modes">
         <button class="btn btn-primary" id="mv-found">🏗 Grunda: PÅ</button>
@@ -77,9 +78,10 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       <div class="mv-canvas-wrap">
         <canvas id="mv-canvas" width="${controller.map.width * CELL}" height="${controller.map.height * CELL}"></canvas>
         <div class="mv-floats" id="mv-floats"></div>
+        <div class="mv-rival-event" id="mv-rival-event"></div>
         <div class="mv-legend">
           🌾 spannmål (slätt) · 🪵 timmer (skog) · ⛏ malm→verktyg (berg) · vatten = spärr ·
-          grön ring = omland (skörd) · röd ring = ensamrätt
+          grön ring = omland (skörd) · röd ring = din ensamrätt · lila = rivalen (★)
         </div>
       </div>
       <aside class="mv-panel">
@@ -128,6 +130,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     }
     const state = controller.state;
     const own = controller.ownCities(state);
+    const rivals = controller.rivalCities(state);
 
     // Grundningsläge: ensamrätts-radie runt varje stad + omland/markör vid hover.
     if (foundMode) {
@@ -135,6 +138,17 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
         if (!c.pos) continue;
         const { px, py } = cityPixel(c.pos);
         ring(px, py, controller.founding.exclusionRadius * CELL, "rgba(220,80,80,0.9)", "rgba(220,80,80,0.10)");
+      }
+      // Rivalens zoner: huvudstaden radierar den STÖRRE startskyddszonen (orange),
+      // övriga städer vanlig ensamrätt — så spelaren ser vart hen INTE får grunda.
+      for (const c of rivals) {
+        if (!c.pos) continue;
+        const { px, py } = cityPixel(c.pos);
+        const r =
+          c.isCapital && controller.founding.startExclusionRadius
+            ? controller.founding.startExclusionRadius
+            : controller.founding.exclusionRadius;
+        ring(px, py, r * CELL, "rgba(150,110,230,0.9)", "rgba(150,110,230,0.10)");
       }
       if (hover) {
         const preview = controller.previewSite(hover.x, hover.y, state);
@@ -146,6 +160,22 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
         ctx.lineWidth = 2;
         ctx.strokeRect(hover.x * CELL + 1, hover.y * CELL + 1, CELL - 2, CELL - 2);
       }
+    }
+
+    // Rivalens städer (0.5): lila markör med annan glyf — visuellt åtskild från egna.
+    for (const c of rivals) {
+      if (!c.pos) continue;
+      const { px, py } = cityPixel(c.pos);
+      ctx.beginPath();
+      ctx.arc(px, py, CELL * 0.42, 0, Math.PI * 2);
+      ctx.fillStyle = "#9b6ee8";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#efe6ff";
+      ctx.stroke();
+      ctx.fillStyle = "#efe6ff";
+      ctx.font = `bold ${CELL - 6}px sans-serif`;
+      ctx.fillText("★", px, py + 1);
     }
 
     // Städer.
@@ -164,20 +194,35 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       ctx.fillText("⚑", px, py + 1);
     }
 
-    // Paket i transit (ekonomin lever).
-    for (const r of controller.playerRoutes(state)) {
+    // Paket i transit (ekonomin lever) — egna (guld) + rivalens (lila).
+    drawPackages(controller.playerRoutes(state), own, "#ffe08a");
+    drawPackages(controller.rivalRoutes(state), rivals, "#c9b3ff");
+  }
+
+  /** Ritar paket i transit för en uppsättning rutter mot deras städer. */
+  function drawPackages(
+    routes: ReturnType<typeof controller.playerRoutes>,
+    cities: ReturnType<typeof controller.ownCities>,
+    tint: string,
+  ): void {
+    for (const r of routes) {
       const d = r.delivery;
       if (!d) continue;
-      const dest = own.find((c) => c.id === d.dest);
+      const dest = cities.find((c) => c.id === d.dest);
       const srcId = r.from === d.dest ? r.to : r.from;
-      const src = own.find((c) => c.id === srcId);
+      const src = cities.find((c) => c.id === srcId);
       if (!dest?.pos || !src?.pos) continue;
       const progress = 1 - d.arrivalIn / controller.config.freight.travelTime;
       const a = cityPixel(src.pos);
       const b = cityPixel(dest.pos);
       const px = a.px + (b.px - a.px) * progress;
       const py = a.py + (b.py - a.py) * progress;
+      ctx.fillStyle = tint;
+      ctx.beginPath();
+      ctx.arc(px, py, CELL * 0.16, 0, Math.PI * 2);
+      ctx.fill();
       ctx.font = `${CELL - 4}px serif`;
+      ctx.fillStyle = "#10131a";
       ctx.fillText(goodIcon(d.good), px, py);
     }
   }
@@ -372,10 +417,30 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     $("mv-day").textContent = String(controller.state.tick);
     $("mv-cash").textContent = money(controller.cash());
     targetNetWorth = controller.netWorth();
+    renderRival();
     renderSide();
     renderRoutes();
     renderLog();
     renderCausal();
+  }
+
+  /** Rival-panel (0.5): relativ förmögenhet (kapplöpning) + senaste händelse. */
+  function renderRival(): void {
+    const rivalNW = controller.rivalNetWorth();
+    const lead = controller.netWorth() - rivalNW;
+    $("mv-rival-nw").textContent = money(rivalNW);
+    const leadEl = $("mv-rival-lead");
+    if (lead >= 0) {
+      leadEl.textContent = `du leder ${money(lead)}`;
+      leadEl.className = "stat-sub lead-good";
+    } else {
+      leadEl.textContent = `du ligger ${money(-lead)} efter`;
+      leadEl.className = "stat-sub lead-bad";
+    }
+    const ev = controller.lastRivalEvent;
+    const evEl = $("mv-rival-event");
+    evEl.textContent = ev ? `★ ${ev}` : "";
+    evEl.style.display = ev ? "block" : "none";
   }
 
   // ---- Speltick -----------------------------------------------------------

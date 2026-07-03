@@ -174,6 +174,9 @@ export function createMapConfig(seed = 1): SimConfig {
     cost: 5000,
     rangeRadius: 14,
     exclusionRadius: 5,
+    // Startskydd (0.5): huvudstäder radierar en större zon än vanliga städer →
+    // aggressiv grannstart möjlig, sabotage-nära start intill en rival omöjlig.
+    startExclusionRadius: 8,
     harvestRadius: 4,
     startPopulation: 80,
     startInventory: { grain: 40, timber: 30, beer: 30, tools: 20 },

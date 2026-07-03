@@ -1,0 +1,819 @@
+import { GOODS } from "./types";
+import type {
+  Action,
+  BuildingState,
+  CityConfig,
+  CityState,
+  GameState,
+  Good,
+  GoodMap,
+  MarketState,
+  RouteState,
+  SimConfig,
+  TraderConfig,
+  TraderState,
+} from "./types";
+import { Rng } from "./rng";
+import { generateMap, profileFromHinterland, tileDistance } from "./map";
+import type { GameMap } from "./map";
+
+/** Intern plan för en autonom leverans (aldrig del av publikt tillstånd). */
+interface DeliveryPlan {
+  good: Good;
+  src: string;
+  dest: string;
+  quantity: number;
+  buyCost: number;
+  freight: number;
+  expectedNet: number;
+}
+
+/** Skapar en full GoodMap med 0 för varje vara. */
+function emptyGoods(): GoodMap {
+  return { grain: 0, timber: 0, beer: 0, tools: 0 };
+}
+
+/** Fyller ut en partiell varukarta till en full GoodMap. */
+function fillGoods(partial: Partial<GoodMap> | undefined): GoodMap {
+  const base = emptyGoods();
+  if (!partial) return base;
+  for (const g of GOODS) {
+    if (partial[g] !== undefined) base[g] = partial[g] as number;
+  }
+  return base;
+}
+
+/** Effektivt marknads-id för en stad: eget marketId, annars stadens id (1:1). */
+function marketIdOf(cfg: CityConfig): string {
+  return cfg.marketId ?? cfg.id;
+}
+
+/** Skapar en marknad med startlager och baspriser. */
+function initMarket(id: string, startInventory: Partial<GoodMap> | undefined, basePrices: GoodMap): MarketState {
+  return {
+    id,
+    inventory: fillGoods(startInventory),
+    prices: { ...basePrices },
+    shortage: emptyGoods(),
+  };
+}
+
+/**
+ * En stad refererar sin marknad: lager/priser/brist är SAMMA objekt som marknadens
+ * (§8 v0.2 — separationen ligger i att marknaden är den kanoniska ägaren; staden
+ * exponerar dem vidare för bakåtkompatibilitet). I 1:1-läget backar en marknad en stad.
+ */
+function initCityState(cfg: CityConfig, market: MarketState): CityState {
+  return {
+    id: cfg.id,
+    name: cfg.name,
+    population: cfg.population,
+    marketId: market.id,
+    inventory: market.inventory,
+    shortage: market.shortage,
+    prices: market.prices,
+    pos: cfg.pos ? { x: cfg.pos.x, y: cfg.pos.y } : undefined,
+  };
+}
+
+function initTraderState(cfg: TraderConfig): TraderState {
+  return {
+    id: cfg.id,
+    cash: cfg.startCash,
+    location: cfg.startCity,
+    cargo: emptyGoods(),
+    transitRemaining: 0,
+    destination: null,
+  };
+}
+
+/**
+ * Simuleringskärnan.
+ *
+ * Ren, deterministisk, tick-baserad, noll DOM-beroenden.
+ * Publikt API (håll rent inför AI/multiplayer, §9):
+ *   - tick()
+ *   - getState()
+ *   - applyAction(action)
+ */
+export class Engine {
+  private readonly config: SimConfig;
+  private readonly rng: Rng;
+  private state: GameState;
+  /** Precomputad önskad lagernivå per MARKNADS-id och vara (aggregerad över medlemsstäder). */
+  private readonly desiredStock: Map<string, GoodMap>;
+  /** Produktionsskala per stad-id och vara (1 = normal). Chock-primitiv för scenarier. */
+  private readonly productionScale: Map<string, GoodMap>;
+  /** Native-varor per stad-id: produceras (bas > 0) eller förädlas i staden. */
+  private readonly nativeGoods: Map<string, Set<Good>>;
+  /** Utdelningar utbetalda detta tick (transient telemetri för UI:ts "+$"-floats). */
+  private dividendsThisTick: { cityId: string; ownerId: string; good: Good; amount: number }[] = [];
+  /** Genererad karta (0.4). null i kartlöst "classic mode". */
+  private readonly map: GameMap | null;
+  /** Vem som grundat varje stad (0.4). city-id → ägar-id. Klassiska städer saknas här. */
+  private readonly foundedBy: Map<string, string> = new Map();
+
+  constructor(config: SimConfig) {
+    this.config = config;
+    this.rng = new Rng(config.seed);
+    this.map = config.map ? generateMap(config.seed, config.map) : null;
+
+    // Marknader (§8 v0.2): en per distinkt marketId. Städer utan marketId får en
+    // egen marknad (1:1). Städernas lager/priser/brist backas av dessa marknader.
+    const markets = new Map<string, MarketState>();
+    for (const c of config.cities) {
+      const mid = marketIdOf(c);
+      if (!markets.has(mid)) markets.set(mid, initMarket(mid, c.startInventory, config.basePrices));
+    }
+    this.state = {
+      tick: 0,
+      markets: [...markets.values()],
+      cities: config.cities.map((c) => initCityState(c, markets.get(marketIdOf(c))!)),
+      traders: config.traders.map(initTraderState),
+      routes: [],
+      buildings: [],
+    };
+    this.nativeGoods = new Map(
+      config.cities.map((c) => {
+        const set = new Set<Good>();
+        for (const g of GOODS) {
+          if ((c.production[g] ?? 0) > 0) set.add(g);
+        }
+        for (const r of c.refineries) set.add(r.output);
+        return [c.id, set];
+      }),
+    );
+    // Önskad lagernivå aggregeras per MARKNAD (summan av medlemsstädernas behov).
+    // I 1:1-läget är det identiskt med den gamla per-stad-beräkningen.
+    this.desiredStock = new Map();
+    for (const c of config.cities) {
+      const mid = marketIdOf(c);
+      let d = this.desiredStock.get(mid);
+      if (!d) {
+        d = emptyGoods();
+        this.desiredStock.set(mid, d);
+      }
+      for (const g of GOODS) d[g] += c.population * config.consumptionPerCapita[g] * config.bufferFactor;
+    }
+    this.productionScale = new Map(
+      config.cities.map((c) => {
+        const s = emptyGoods();
+        for (const g of GOODS) s[g] = 1;
+        return [c.id, s];
+      }),
+    );
+  }
+
+  /** Returnerar en djup kopia av tillståndet (skyddar kärnans interna data). */
+  getState(): GameState {
+    return {
+      tick: this.state.tick,
+      markets: this.state.markets.map((m) => ({
+        id: m.id,
+        inventory: { ...m.inventory },
+        prices: { ...m.prices },
+        shortage: { ...m.shortage },
+      })),
+      cities: this.state.cities.map((c) => ({
+        id: c.id,
+        name: c.name,
+        population: c.population,
+        marketId: c.marketId,
+        inventory: { ...c.inventory },
+        shortage: { ...c.shortage },
+        prices: { ...c.prices },
+        pos: c.pos ? { x: c.pos.x, y: c.pos.y } : undefined,
+      })),
+      traders: this.state.traders.map((t) => ({
+        id: t.id,
+        cash: t.cash,
+        location: t.location,
+        cargo: { ...t.cargo },
+        transitRemaining: t.transitRemaining,
+        destination: t.destination,
+      })),
+      routes: this.state.routes.map((r) => ({
+        id: r.id,
+        from: r.from,
+        to: r.to,
+        good: r.good,
+        ownerId: r.ownerId,
+        active: r.active,
+        priority: r.priority,
+        delivery: r.delivery ? { ...r.delivery } : null,
+        forcedUnits: r.forcedUnits,
+      })),
+      buildings: this.state.buildings.map((b) => ({
+        cityId: b.cityId,
+        good: b.good,
+        ownerId: b.ownerId,
+        level: b.level,
+        pendingLevel: b.pendingLevel,
+        buildTicksRemaining: b.buildTicksRemaining,
+      })),
+    };
+  }
+
+  /** Applicerar en spelar-/bot-åtgärd (buy/sell/travel/noop). */
+  applyAction(action: Action): void {
+    switch (action.type) {
+      case "noop":
+        return;
+      case "buy":
+        this.buy(action.traderId, action.cityId, action.good, action.quantity);
+        return;
+      case "sell":
+        this.sell(action.traderId, action.cityId, action.good, action.quantity);
+        return;
+      case "travel":
+        this.travel(action.traderId, action.toCityId);
+        return;
+      case "activateRoute":
+        this.activateRoute(action.routeId, action.ownerId, action.from, action.to, action.good);
+        return;
+      case "pauseRoute": {
+        const r = this.route(action.routeId);
+        if (r) r.active = false;
+        return;
+      }
+      case "resumeRoute": {
+        const r = this.route(action.routeId);
+        if (r) r.active = true;
+        return;
+      }
+      case "prioritizeRoute": {
+        const r = this.route(action.routeId);
+        if (r) r.priority = action.priority;
+        return;
+      }
+      case "forceDelivery": {
+        const r = this.route(action.routeId);
+        if (r && action.quantity > 0) r.forcedUnits = action.quantity;
+        return;
+      }
+      case "investBuild":
+        this.investBuild(action.cityId, action.good, action.ownerId);
+        return;
+      case "investUpgrade":
+        this.investUpgrade(action.cityId, action.good, action.ownerId);
+        return;
+      case "foundCity":
+        this.foundCity(action.ownerId, action.x, action.y);
+        return;
+    }
+  }
+
+  /** Genererad karta (0.4), eller null i kartlöst "classic mode". */
+  getMap(): GameMap | null {
+    return this.map;
+  }
+
+  private route(id: string): RouteState | undefined {
+    return this.state.routes.find((r) => r.id === id);
+  }
+
+  private building(cityId: string, good: Good): BuildingState | undefined {
+    return this.state.buildings.find((b) => b.cityId === cityId && b.good === good);
+  }
+
+  /**
+   * Grundar en ny stad på (x, y) (0.4 "Grundaren"). Validerar deterministiskt:
+   *   - karta + founding-regler måste finnas (annars no-op),
+   *   - ägaren finns och har råd med kostnaden,
+   *   - rutan ligger på kartan och är INTE vatten (barriär),
+   *   - ensamrätt: inte närmare någon existerande stad än exclusionRadius,
+   *   - räckvidd: inom rangeRadius från en EGEN stad (första staden fri placering).
+   * Vid giltig placering dras kostnaden, produktionsprofilen läses ur omlandet
+   * (skörderadie), och staden registreras i alla interna strukturer. Ogiltiga
+   * placeringar är rena no-ops (inga sidoeffekter) — test:founding-rules.
+   */
+  private foundCity(ownerId: string, x: number, y: number): void {
+    const map = this.map;
+    const founding = this.config.founding;
+    if (!map || !founding) return;
+    const owner = this.trader(ownerId);
+    if (!owner || founding.cost > owner.cash) return;
+    // Rutan måste ligga på kartan och inte vara vatten.
+    if (x < 0 || y < 0 || x >= map.width || y >= map.height) return;
+    if (!Number.isInteger(x) || !Number.isInteger(y)) return;
+    if (map.tiles[y * map.width + x].terrain === "water") return;
+
+    // Ensamrätt mot ALLA städer med position; räckvidd mot EGNA städer.
+    let ownCityCount = 0;
+    for (const c of this.state.cities) {
+      if (!c.pos) continue;
+      const d = tileDistance(x, y, c.pos.x, c.pos.y);
+      if (d < founding.exclusionRadius) return; // för nära en existerande stad
+      if (this.foundedBy.get(c.id) === ownerId) ownCityCount++;
+    }
+    if (ownCityCount > 0) {
+      const inReach = this.state.cities.some(
+        (c) => c.pos && this.foundedBy.get(c.id) === ownerId && tileDistance(x, y, c.pos.x, c.pos.y) <= founding.rangeRadius,
+      );
+      if (!inReach) return; // utom räckvidd från alla egna städer
+    }
+
+    owner.cash -= founding.cost;
+    const id = `founded-${this.state.cities.length}-${x}-${y}`;
+    const profile = profileFromHinterland(map, x, y, founding.harvestRadius);
+    const cfg: CityConfig = {
+      id,
+      name: id,
+      population: founding.startPopulation,
+      production: profile,
+      // Varje grundad stad kan förädla eget spannmål till öl (öl blir en knapphet
+      // där spannmål saknas → geografin driver ölhandeln automatiskt).
+      refineries: [{ input: "grain", output: "beer", inputPerOutput: 2, capacityPerTick: founding.refineryCapacity }],
+      startInventory: founding.startInventory,
+      pos: { x, y },
+    };
+    this.registerCity(cfg, ownerId);
+  }
+
+  /** Lägger till en stad i tillstånd + config och registrerar interna cachear (0.4). */
+  private registerCity(cfg: CityConfig, ownerId: string): void {
+    this.config.cities.push(cfg);
+    // Grundade städer är egna huvudmarknader (1:1) — skapa marknaden de backas av.
+    const mid = marketIdOf(cfg);
+    let market = this.state.markets.find((m) => m.id === mid);
+    if (!market) {
+      market = initMarket(mid, cfg.startInventory, this.config.basePrices);
+      this.state.markets.push(market);
+    }
+    this.state.cities.push(initCityState(cfg, market));
+    this.foundedBy.set(cfg.id, ownerId);
+    const nat = new Set<Good>();
+    for (const g of GOODS) if ((cfg.production[g] ?? 0) > 0) nat.add(g);
+    for (const r of cfg.refineries) nat.add(r.output);
+    this.nativeGoods.set(cfg.id, nat);
+    let desired = this.desiredStock.get(mid);
+    if (!desired) {
+      desired = emptyGoods();
+      this.desiredStock.set(mid, desired);
+    }
+    for (const g of GOODS) desired[g] += cfg.population * this.config.consumptionPerCapita[g] * this.config.bufferFactor;
+    const scale = emptyGoods();
+    for (const g of GOODS) scale[g] = 1;
+    this.productionScale.set(cfg.id, scale);
+  }
+
+  /**
+   * Finansierar en ny byggnad (0.3): nivå 1-kostnad dras direkt från ägaren.
+   * Ingen kredit; dubbelbyggnad i samma stad+vara ignoreras. Effekt efter byggtid.
+   */
+  private investBuild(cityId: string, good: Good, ownerId: string): void {
+    if (this.building(cityId, good)) return;
+    const owner = this.trader(ownerId);
+    if (!owner || !this.city(cityId)) return;
+    const cost = this.config.investment.costs[good][0];
+    if (cost > owner.cash) return;
+    owner.cash -= cost;
+    this.state.buildings.push({
+      cityId,
+      good,
+      ownerId,
+      level: 0,
+      pendingLevel: 1,
+      buildTicksRemaining: this.config.investment.buildTime,
+    });
+  }
+
+  /**
+   * Uppgraderar en färdig byggnad ett steg (max nivå 3). Kostnaden för målnivån
+   * dras direkt; endast ägaren kan uppgradera och bara när inget bygge pågår.
+   */
+  private investUpgrade(cityId: string, good: Good, ownerId: string): void {
+    const b = this.building(cityId, good);
+    if (!b || b.ownerId !== ownerId) return;
+    if (b.buildTicksRemaining > 0 || b.level >= 3) return;
+    const owner = this.trader(ownerId);
+    if (!owner) return;
+    const cost = this.config.investment.costs[good][b.level]; // nästa nivå = index level
+    if (cost > owner.cash) return;
+    owner.cash -= cost;
+    b.pendingLevel = b.level + 1;
+    b.buildTicksRemaining = this.config.investment.buildTime;
+  }
+
+  /**
+   * Aktiverar en autonom rutt (M4.5): engångsavgift dras från ägarens kassa.
+   * Ingen kredit — saknar ägaren råd blir ingen rutt. Dubbelaktivering ignoreras.
+   */
+  private activateRoute(
+    routeId: string,
+    ownerId: string,
+    from: string,
+    to: string,
+    good?: Good,
+  ): void {
+    if (this.route(routeId)) return;
+    const owner = this.trader(ownerId);
+    if (!owner || from === to || !this.city(from) || !this.city(to)) return;
+    const fee = this.config.routing.activationFee;
+    if (fee > owner.cash) return;
+    owner.cash -= fee;
+    this.state.routes.push({
+      id: routeId,
+      from,
+      to,
+      good: good ?? null,
+      ownerId,
+      active: true,
+      priority: 0,
+      delivery: null,
+      forcedUnits: 0,
+    });
+  }
+
+  private trader(id: string): TraderState | undefined {
+    return this.state.traders.find((t) => t.id === id);
+  }
+
+  private city(id: string): CityState | undefined {
+    return this.state.cities.find((c) => c.id === id);
+  }
+
+  /**
+   * Köp: handlaren måste vara i staden och inte i transit.
+   * Marknadspåverkan (§5): execution-pris = pris × (1 + coeff × andel av lagret).
+   * Kvantiteten klampas till tillgängligt lager och råd (cash).
+   */
+  private buy(traderId: string, cityId: string, good: Good, quantity: number): void {
+    const t = this.trader(traderId);
+    const c = this.city(cityId);
+    if (!t || !c || t.transitRemaining > 0 || t.location !== cityId) return;
+    const stock = c.inventory[good];
+    let q = Math.min(quantity, Math.floor(stock));
+    if (q <= 0) return;
+    const coeff = this.config.marketImpactCoeff;
+    // Klampa till det handlaren har råd med (inklusive påverkan).
+    while (q > 0) {
+      const impact = 1 + coeff * (q / stock);
+      const cost = q * c.prices[good] * impact;
+      if (cost <= t.cash) {
+        t.cash -= cost;
+        c.inventory[good] -= q;
+        t.cargo[good] += q;
+        return;
+      }
+      q--;
+    }
+  }
+
+  /**
+   * Sälj: handlaren måste vara i staden och bära varan.
+   * Marknadspåverkan: execution-pris = pris × (1 - coeff × andel av lagret efter sälj).
+   */
+  private sell(traderId: string, cityId: string, good: Good, quantity: number): void {
+    const t = this.trader(traderId);
+    const c = this.city(cityId);
+    if (!t || !c || t.transitRemaining > 0 || t.location !== cityId) return;
+    const q = Math.min(quantity, Math.floor(t.cargo[good]));
+    if (q <= 0) return;
+    const coeff = this.config.marketImpactCoeff;
+    const impact = 1 - coeff * (q / (c.inventory[good] + q));
+    const revenue = q * c.prices[good] * Math.max(0, impact);
+    t.cash += revenue;
+    t.cargo[good] -= q;
+    c.inventory[good] += q;
+  }
+
+  /**
+   * Res: skickar handlaren mot en stad. Tar freight.travelTime tickar.
+   * Frakt = fast avgift + per lastenhet, dras direkt (kapitalet är bundet under resan).
+   */
+  private travel(traderId: string, toCityId: string): void {
+    const t = this.trader(traderId);
+    const dest = this.city(toCityId);
+    if (!t || !dest || t.transitRemaining > 0 || t.location === toCityId) return;
+    const cargoUnits = GOODS.reduce((sum, g) => sum + t.cargo[g], 0);
+    const { fixedFee, perUnitFee, travelTime } = this.config.freight;
+    const fee = fixedFee + perUnitFee * cargoUnits;
+    // Ingen kredit: kan handlaren inte betala frakten blir det ingen resa.
+    if (fee > t.cash) return;
+    t.cash -= fee;
+    t.transitRemaining = travelTime;
+    t.destination = toCityId;
+  }
+
+  /** Framflyttar pågående resor; en handlare anländer när transitRemaining når 0. */
+  private advanceTransit(): void {
+    for (const t of this.state.traders) {
+      if (t.transitRemaining <= 0) continue;
+      t.transitRemaining -= 1;
+      if (t.transitRemaining === 0 && t.destination) {
+        t.location = t.destination;
+        t.destination = null;
+      }
+    }
+  }
+
+  /**
+   * Autonoma rutter skickar leveranser (M4.5). Körs i början av varje tick.
+   *
+   * Determinism: ordningen är prioritet fallande, sedan rutt-id stigande —
+   * OBEROENDE av spelarval som inte rör just den rutten. Ingen RNG konsumeras,
+   * så rutt-utvärdering påverkar inte prisbrusets sekvens (samma mönster som
+   * setProductionScale). Knapp global kapacitet gör prioritering meningsfull.
+   */
+  private processRouteDispatches(): void {
+    const routes = this.state.routes;
+    if (routes.length === 0) return;
+    const { globalMaxConcurrent } = this.config.routing;
+    let inFlight = routes.reduce((n, r) => n + (r.delivery ? 1 : 0), 0);
+    if (inFlight >= globalMaxConcurrent) return;
+
+    const idle = routes
+      .filter((r) => r.active && r.delivery === null)
+      .sort(
+        (a, b) =>
+          // Tvingade leveranser först, sedan prioritet fallande, sedan id stigande
+          // (deterministiskt och oberoende av spelarval som inte rör rutten).
+          (b.forcedUnits > 0 ? 1 : 0) - (a.forcedUnits > 0 ? 1 : 0) ||
+          b.priority - a.priority ||
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      );
+
+    for (const route of idle) {
+      if (inFlight >= globalMaxConcurrent) break;
+      const plan = this.planDelivery(route);
+      if (!plan) {
+        route.forcedUnits = 0; // tvingad leverans utan möjlig riktning — förbrukad
+        continue;
+      }
+      const owner = this.trader(route.ownerId)!;
+      const src = this.city(plan.src)!;
+      // Inköp vid källan + frakt dras direkt (kapitalbindning, som manuell travel).
+      owner.cash -= plan.buyCost + plan.freight;
+      src.inventory[plan.good] -= plan.quantity;
+      route.delivery = {
+        good: plan.good,
+        quantity: plan.quantity,
+        dest: plan.dest,
+        arrivalIn: this.config.freight.travelTime,
+        paid: plan.buyCost + plan.freight,
+      };
+      route.forcedUnits = 0;
+      inFlight++;
+    }
+  }
+
+  /**
+   * Väljer bästa lönsamma leverans för en rutt: bästa (vara, riktning, kvantitet).
+   * Skickar från den billigare till den dyrare änden när förväntat netto (efter
+   * frakt + egen marknadspåverkan) överstiger tröskeln. Returnerar null annars.
+   */
+  private planDelivery(route: RouteState): DeliveryPlan | null {
+    const owner = this.trader(route.ownerId);
+    if (!owner) return null;
+    const goods = route.good ? [route.good] : GOODS;
+    const coeff = this.config.marketImpactCoeff;
+    const { fixedFee, perUnitFee } = this.config.freight;
+    const { deliveryVolume, sourceStockFraction, marginThreshold } = this.config.routing;
+    // Tvingad leverans (spelaringripande): kringgå marginaltröskeln och använd den
+    // tvingade volymen som tak. Riktning/vara väljs fortfarande efter bästa netto.
+    const forced = route.forcedUnits > 0;
+    const volumeCap = forced ? route.forcedUnits : deliveryVolume;
+    const directions: ReadonlyArray<readonly [string, string]> = [
+      [route.from, route.to],
+      [route.to, route.from],
+    ];
+
+    let best: DeliveryPlan | null = null;
+    for (const g of goods) {
+      for (const [srcId, dstId] of directions) {
+        const source = this.city(srcId)!;
+        const dest = this.city(dstId)!;
+        const srcStock = source.inventory[g];
+        if (srcStock < 1) continue;
+        const srcPrice = source.prices[g];
+        const dstPrice = dest.prices[g];
+        if (dstPrice <= srcPrice) continue; // ingen spread i denna riktning
+
+        // Kvantitet: begränsad av (tvingad) volym, andel av källlager och ägarens råd.
+        let q = Math.min(volumeCap, Math.floor(srcStock * sourceStockFraction));
+        while (q >= 1) {
+          const cost = q * srcPrice * (1 + coeff * (q / srcStock));
+          const freight = fixedFee + perUnitFee * q;
+          if (cost + freight <= owner.cash) break;
+          q--;
+        }
+        if (q < 1) continue;
+
+        const buyCost = q * srcPrice * (1 + coeff * (q / srcStock));
+        const freight = fixedFee + perUnitFee * q;
+        const destStock = dest.inventory[g];
+        const sellImpact = 1 - coeff * (q / (destStock + q));
+        const sellRev = q * dstPrice * Math.max(0, sellImpact);
+        const expectedNet = sellRev - buyCost - freight;
+        // Marginaltröskeln grindar bara icke-tvingade leveranser.
+        if (!forced && expectedNet <= marginThreshold) continue;
+        if (!best || expectedNet > best.expectedNet) {
+          best = { good: g, src: srcId, dest: dstId, quantity: q, buyCost, freight, expectedNet };
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Framflyttar pågående leveranser. Vid framkomst säljs lasten på destinationen
+   * (marknadspåverkan) och intäkten bokförs mot ägaren. Körs i slutet av tick.
+   */
+  private advanceRouteDeliveries(): void {
+    for (const route of this.state.routes) {
+      const d = route.delivery;
+      if (!d) continue;
+      d.arrivalIn -= 1;
+      if (d.arrivalIn > 0) continue;
+      const dest = this.city(d.dest);
+      const owner = this.trader(route.ownerId);
+      if (dest && owner) {
+        const coeff = this.config.marketImpactCoeff;
+        const destStock = dest.inventory[d.good];
+        const impact = 1 - coeff * (d.quantity / (destStock + d.quantity));
+        owner.cash += d.quantity * dest.prices[d.good] * Math.max(0, impact);
+        dest.inventory[d.good] += d.quantity;
+      }
+      route.delivery = null;
+    }
+  }
+
+  /**
+   * Sätter produktionsskala för en vara i en stad (1 = normal, 0.5 = halverad).
+   * Chock-primitiv för scenarier/test:shock. Påverkar inte RNG-sekvensen.
+   */
+  setProductionScale(cityId: string, good: Good, scale: number): void {
+    const s = this.productionScale.get(cityId);
+    if (s) s[good] = scale;
+  }
+
+  /**
+   * Kör ett simuleringssteg:
+   * produktion → förädling → konsumtion → svänka (decay) → prisuppdatering.
+   */
+  tick(): void {
+    const cfgById = new Map(this.config.cities.map((c) => [c.id, c]));
+    this.dividendsThisTick = [];
+
+    // Autonoma rutter köper vid källan före städernas uppdatering — dräneringen
+    // syns i källans pris redan denna tick (no-op när inga rutter finns).
+    this.processRouteDispatches();
+
+    for (const city of this.state.cities) {
+      const cfg = cfgById.get(city.id);
+      if (!cfg) continue;
+      this.produce(city, cfg);
+      this.applyBuildings(city);
+      this.refine(city, cfg);
+      this.consume(city);
+    }
+
+    // Svänka (decay) + prissättning är MARKNADS-egenskaper (§8 v0.2). I 1:1-läget
+    // backar varje marknad exakt en stad → identisk ordning som den gamla per-stad-
+    // loopen (produce→…→consume→decay→updatePrices på samma lager).
+    for (const market of this.state.markets) {
+      this.decay(market);
+      this.updatePrices(market);
+    }
+
+    this.advanceTransit();
+    this.advanceRouteDeliveries();
+    this.advanceBuildings();
+    this.state.tick += 1;
+  }
+
+  private produce(city: CityState, cfg: CityConfig): void {
+    const noise = this.config.productionNoise;
+    const scale = this.productionScale.get(city.id);
+    const seas = this.config.seasonality;
+    for (const g of GOODS) {
+      const base = cfg.production[g];
+      if (base === undefined || base === 0) continue;
+      // Bruset dras alltid (deterministisk RNG-sekvens oavsett skala/chock).
+      const factor = 1 + (this.rng.next() - 0.5) * 2 * noise;
+      const s = scale ? scale[g] : 1;
+      // Säsong: cyklisk modulering per vara (skapar spreadar som öppnas/stängs).
+      const seasonal =
+        seas && seas.amplitude > 0
+          ? 1 + seas.amplitude * Math.sin((2 * Math.PI * this.state.tick) / seas.period + seas.phase[g])
+          : 1;
+      city.inventory[g] += base * factor * s * seasonal;
+    }
+  }
+
+  /**
+   * Produktionsbonus från spelarägda byggnader (0.3). Varje färdig byggnad
+   * tillför bonus units/tick av sin vara till stadens lager och betalar ägaren
+   * utdelning på den andel av produktionen som faktiskt MÖTER efterfrågan
+   * (stadens "försäljningsintäkter"): dividend = share × pris × absorberade units.
+   *
+   * Absorberad andel = min(efterfrågan, lager) / lager. I en mättad marknad
+   * (stort lager relativt efterfrågan) decayar överskottet osålt → utdelningen
+   * går mot noll → felinvestering. I en knapp marknad (litet lager, högt pris)
+   * absorberas allt → full utdelning. Så no-money-printer faller ut emergent.
+   *
+   * Ingen RNG konsumeras → determinismen är oberoende av spelarens byggval.
+   */
+  private applyBuildings(city: CityState): void {
+    const { effectPerLevel, foreignFactor, dividendShare } = this.config.investment;
+    const native = this.nativeGoods.get(city.id);
+    for (const b of this.state.buildings) {
+      if (b.cityId !== city.id || b.level <= 0) continue;
+      const isNative = native ? native.has(b.good) : false;
+      const units = effectPerLevel[b.good] * b.level * (isNative ? 1 : foreignFactor);
+      if (units <= 0) continue;
+      city.inventory[b.good] += units;
+      const owner = this.trader(b.ownerId);
+      if (!owner) continue;
+      const demand = city.population * this.config.consumptionPerCapita[b.good];
+      const stock = city.inventory[b.good];
+      const absorbed = stock > 1e-6 ? (Math.min(demand, stock) / stock) * units : 0;
+      const dividend = dividendShare * city.prices[b.good] * absorbed;
+      owner.cash += dividend;
+      if (dividend > 1e-9) {
+        this.dividendsThisTick.push({ cityId: city.id, ownerId: b.ownerId, good: b.good, amount: dividend });
+      }
+    }
+  }
+
+  /** Utdelningar utbetalda under senaste tick() (för UI-feedback; ej del av GameState). */
+  getLastDividends(): readonly { cityId: string; ownerId: string; good: Good; amount: number }[] {
+    return this.dividendsThisTick;
+  }
+
+  /** Framflyttar pågående byggen; en ny nivå träder i kraft när byggtiden når 0. */
+  private advanceBuildings(): void {
+    for (const b of this.state.buildings) {
+      if (b.buildTicksRemaining <= 0) continue;
+      b.buildTicksRemaining -= 1;
+      if (b.buildTicksRemaining === 0) b.level = b.pendingLevel;
+    }
+  }
+
+  private refine(city: CityState, cfg: CityConfig): void {
+    for (const r of cfg.refineries) {
+      // Marginalvillkor (§4): förädla bara när output är värt mer än insatsen.
+      const inputCost = city.prices[r.input] * r.inputPerOutput;
+      const outputValue = city.prices[r.output];
+      if (outputValue <= inputCost) continue;
+
+      const available = city.inventory[r.input];
+      const maxFromInput = Math.floor(available / r.inputPerOutput);
+      const output = Math.min(maxFromInput, r.capacityPerTick);
+      if (output <= 0) continue;
+      city.inventory[r.input] -= output * r.inputPerOutput;
+      city.inventory[r.output] += output;
+    }
+  }
+
+  private consume(city: CityState): void {
+    for (const g of GOODS) {
+      // Nollställ förra tickens brist innan ny beräkning.
+      city.shortage[g] = 0;
+      const rate = this.config.consumptionPerCapita[g as Good];
+      if (rate === 0) continue;
+      const demand = city.population * rate;
+      const available = city.inventory[g];
+      const consumed = Math.min(available, demand);
+      city.inventory[g] = available - consumed;
+      // Otäckt efterfrågan = brist (prissignal i M2).
+      city.shortage[g] = demand - consumed;
+    }
+  }
+
+  /** Sänka: en andel av lagret försvinner varje tick (spoilage/förslitning). Marknadsnivå. */
+  private decay(market: MarketState): void {
+    const rate = this.config.decayRate;
+    if (rate <= 0) return;
+    for (const g of GOODS) {
+      market.inventory[g] *= 1 - rate;
+    }
+  }
+
+  /**
+   * Prisuppdatering (§4), nu på MARKNADSNIVÅ (§8 v0.2):
+   *   targetPrice = basePrice * clamp(desiredStock / currentStock, floor, ceil)
+   *   price += (targetPrice - price) * convergenceRate
+   * Lågt lager → hög kvot → högt pris (brist driver priset uppåt). desiredStock är
+   * aggregerad över marknadens medlemsstäder (i 1:1-läget en stad).
+   */
+  private updatePrices(market: MarketState): void {
+    const { basePrices, convergenceRate, priceFloorFactor, priceCeilFactor } = this.config;
+    const desired = this.desiredStock.get(market.id)!;
+    for (const g of GOODS) {
+      const base = basePrices[g];
+      const stock = market.inventory[g];
+      // Undvik division med noll: tomt lager → maximal knapphet.
+      const ratio = stock > 1e-6 ? desired[g] / stock : priceCeilFactor;
+      const clamped = Math.min(priceCeilFactor, Math.max(priceFloorFactor, ratio));
+      const targetPrice = base * clamped;
+      market.prices[g] += (targetPrice - market.prices[g]) * convergenceRate;
+    }
+  }
+}
+
+/** Bekvämlighetsfabrik. */
+export function createEngine(config: SimConfig): Engine {
+  return new Engine(config);
+}

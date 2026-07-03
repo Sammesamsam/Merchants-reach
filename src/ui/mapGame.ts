@@ -1,0 +1,393 @@
+/**
+ * Kart-kontroller (0.4 "Grundaren") — en tunn adapter ovanpå kärnan för kartläget.
+ * Parallell till GameController (classic), men map-medveten: spelaren grundar
+ * städer fritt på en genererad karta, kopplar rutter mellan dem och investerar.
+ *
+ * Ingen spellogik bor här; grundande/validering är kärnans ansvar. Kontrollern
+ * gör en FÖRHANDSVISNING (previewSite) med samma regler för UI:t innan köp —
+ * kärnan förblir sanningskällan vid faktisk grundning (ogiltigt = no-op).
+ */
+
+import { Engine } from "../engine/engine";
+import { createMapConfig } from "../engine/config";
+import { GOODS } from "../engine/types";
+import type { Good, GameState, RouteState, BuildingState, GoodMap } from "../engine/types";
+import { generateMap, profileFromHinterland, tileDistance, RESOURCE_YIELD } from "../engine/map";
+import type { GameMap } from "../engine/map";
+import { BuildingLedger } from "../telemetry/buildingLedger";
+import type { BuildingStat, LedgerEvent } from "../telemetry/buildingLedger";
+import { PLAYER_ID, goodLabel, type Arrival, type Dividend, type LogEntry } from "./game";
+
+export const MAP_START_CASH = 60_000;
+
+/** Förhandsvisning av ett grundningsläge (för UI:t innan köp). */
+export interface SitePreview {
+  x: number;
+  y: number;
+  inBounds: boolean;
+  onWater: boolean;
+  /** Ligger inom ensamrätts-radien till en befintlig stad (för nära). */
+  tooClose: boolean;
+  /** Har egna städer men läget är utom räckvidd från alla. */
+  outOfRange: boolean;
+  affordable: boolean;
+  /** Sammantaget: går att grunda här just nu. */
+  valid: boolean;
+  reason: string;
+  /** Produktionsprofil från omlandet (skörderadie). */
+  profile: Partial<GoodMap>;
+  cost: number;
+}
+
+const HISTORY_LEN = 160;
+const TREND_LOOKBACK = 24;
+const TREND_EPS = 0.01;
+export type Trend = "up" | "down" | "flat";
+
+export class MapController {
+  readonly config = createMapConfig(1);
+  readonly map: GameMap;
+  private engine: Engine;
+  private history: { prices: Record<string, Record<Good, number>> }[] = [];
+  private _log: LogEntry[] = [];
+  private _lastDividends: Dividend[] = [];
+  private ledger: BuildingLedger;
+  private _ledgerEvents: LedgerEvent[] = [];
+  private routeSeq = 0;
+
+  constructor(seed = 1) {
+    this.config = createMapConfig(seed);
+    this.config.traders = [{ id: PLAYER_ID, startCash: MAP_START_CASH, startCity: "" }];
+    this.map = generateMap(this.config.seed, this.config.map!);
+    this.engine = new Engine(this.config);
+    this.ledger = new BuildingLedger(this.config, PLAYER_ID);
+    this.snapshot();
+  }
+
+  get state(): GameState {
+    return this.engine.getState();
+  }
+
+  get log(): readonly LogEntry[] {
+    return this._log;
+  }
+
+  get founding() {
+    return this.config.founding!;
+  }
+
+  cash(state = this.state): number {
+    return state.traders.find((t) => t.id === PLAYER_ID)?.cash ?? 0;
+  }
+
+  /** Städer spelaren grundat (i enspelarläge: alla städer på kartan). */
+  ownCities(state = this.state) {
+    return state.cities.filter((c) => c.pos);
+  }
+
+  /** Ett simuleringssteg. Returnerar leveranser + utdelningar för dopamin-feedback. */
+  tick(): { arrivals: Arrival[]; dividends: Dividend[] } {
+    const before = this.engine.getState();
+    const landing = before.routes
+      .filter((r) => r.ownerId === PLAYER_ID && r.delivery && r.delivery.arrivalIn === 1)
+      .map((r) => ({ good: r.delivery!.good, quantity: r.delivery!.quantity, dest: r.delivery!.dest, paid: r.delivery!.paid }));
+
+    this.engine.tick();
+    const after = this.engine.getState();
+    this.snapshot(after);
+    const rawDividends = this.engine.getLastDividends();
+    this._lastDividends = rawDividends
+      .filter((d) => d.ownerId === PLAYER_ID)
+      .map((d) => ({ cityId: d.cityId, good: d.good, amount: d.amount }));
+    this._ledgerEvents.push(...this.ledger.record(after, rawDividends));
+
+    const coeff = this.config.marketImpactCoeff;
+    const arrivals: Arrival[] = [];
+    for (const l of landing) {
+      const city = after.cities.find((c) => c.id === l.dest);
+      if (!city) continue;
+      const afterStock = city.inventory[l.good];
+      const impact = 1 - coeff * (l.quantity / Math.max(1e-6, afterStock));
+      const proceeds = l.quantity * city.prices[l.good] * Math.max(0, impact);
+      const profit = proceeds - l.paid;
+      arrivals.push({ cityId: l.dest, good: l.good, quantity: l.quantity, profit });
+      this.pushLog({
+        tick: after.tick,
+        kind: "delivery",
+        text: `Leverans till ${this.cityName(l.dest)}: ${l.quantity} ${goodLabel(l.good)}  ${signed(profit)}`,
+      });
+    }
+    return { arrivals, dividends: this._lastDividends.slice() };
+  }
+
+  get lastDividends(): readonly Dividend[] {
+    return this._lastDividends;
+  }
+
+  /** Nettoförmögenhet: kassa + last i transit + bokfört värde av ägda byggnader. */
+  netWorth(state = this.state): number {
+    const player = state.traders.find((t) => t.id === PLAYER_ID);
+    let nw = player ? player.cash : 0;
+    for (const r of state.routes) {
+      if (r.ownerId !== PLAYER_ID || !r.delivery) continue;
+      const dest = state.cities.find((c) => c.id === r.delivery!.dest);
+      if (dest) nw += r.delivery.quantity * dest.prices[r.delivery.good];
+    }
+    for (const b of state.buildings) {
+      if (b.ownerId !== PLAYER_ID) continue;
+      nw += this.bookValue(b);
+    }
+    return nw;
+  }
+
+  private bookValue(b: BuildingState): number {
+    const costs = this.config.investment.costs[b.good];
+    const levels = Math.max(b.level, b.pendingLevel);
+    let v = 0;
+    for (let i = 0; i < levels; i++) v += costs[i];
+    return v;
+  }
+
+  // ---- Grundande ----------------------------------------------------------
+
+  /** Förhandsvisar ett läge med kärnans regler (för UI:t innan köp). */
+  previewSite(x: number, y: number, state = this.state): SitePreview {
+    const f = this.founding;
+    const cost = f.cost;
+    const base: SitePreview = {
+      x, y,
+      inBounds: false, onWater: false, tooClose: false, outOfRange: false,
+      affordable: this.cash(state) >= cost, valid: false, reason: "", profile: {}, cost,
+    };
+    const inBounds =
+      Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < this.map.width && y < this.map.height;
+    base.inBounds = inBounds;
+    if (!inBounds) {
+      base.reason = "Utanför kartan";
+      return base;
+    }
+    base.profile = profileFromHinterland(this.map, x, y, f.harvestRadius);
+    const onWater = this.map.tiles[y * this.map.width + x].terrain === "water";
+    base.onWater = onWater;
+    if (onWater) {
+      base.reason = "Vatten — kan inte grunda här";
+      return base;
+    }
+    const own = this.ownCities(state);
+    let tooClose = false;
+    for (const c of own) {
+      if (c.pos && tileDistance(x, y, c.pos.x, c.pos.y) < f.exclusionRadius) {
+        tooClose = true;
+        break;
+      }
+    }
+    base.tooClose = tooClose;
+    if (tooClose) {
+      base.reason = "För nära en befintlig stad (ensamrätt)";
+      return base;
+    }
+    if (own.length > 0) {
+      const inReach = own.some((c) => c.pos && tileDistance(x, y, c.pos.x, c.pos.y) <= f.rangeRadius);
+      base.outOfRange = !inReach;
+      if (!inReach) {
+        base.reason = "Utom räckvidd från dina städer";
+        return base;
+      }
+    }
+    if (!base.affordable) {
+      base.reason = `För dyrt (${cost} mynt)`;
+      return base;
+    }
+    base.valid = true;
+    base.reason = own.length === 0 ? "Första staden — fri placering" : "Går att grunda";
+    return base;
+  }
+
+  /** Grundar en stad om läget är giltigt. Returnerar stadens id, annars null. */
+  foundCity(x: number, y: number): string | null {
+    const before = this.state.cities.length;
+    const preview = this.previewSite(x, y);
+    if (!preview.valid) return null;
+    this.engine.applyAction({ type: "foundCity", ownerId: PLAYER_ID, x, y });
+    const after = this.state;
+    if (after.cities.length <= before) return null; // kärnan avvisade
+    const founded = after.cities[after.cities.length - 1];
+    this.pushLog({
+      tick: after.tick,
+      kind: "activate",
+      text: `Grundade ${this.cityName(founded.id)} (${x},${y})  −${this.founding.cost}`,
+    });
+    return founded.id;
+  }
+
+  // ---- Rutter (dynamiska par av grundade städer) --------------------------
+
+  playerRoutes(state = this.state): RouteState[] {
+    return state.routes.filter((r) => r.ownerId === PLAYER_ID);
+  }
+
+  routeBetween(a: string, b: string, state = this.state): RouteState | undefined {
+    return this.playerRoutes(state).find(
+      (r) => (r.from === a && r.to === b) || (r.from === b && r.to === a),
+    );
+  }
+
+  activateRoute(from: string, to: string, good?: Good): void {
+    if (from === to || this.routeBetween(from, to)) return;
+    if (this.cash() < this.config.routing.activationFee) return;
+    const routeId = `r${this.routeSeq++}-${from}-${to}`;
+    this.engine.applyAction({
+      type: "activateRoute",
+      routeId,
+      ownerId: PLAYER_ID,
+      from,
+      to,
+      ...(good ? { good } : {}),
+    });
+    this.pushLog({
+      tick: this.state.tick,
+      kind: "activate",
+      text: `Rutt ${this.cityName(from)}–${this.cityName(to)} öppnad${good ? ` (${goodLabel(good)})` : " (auto)"}  −${this.config.routing.activationFee}`,
+    });
+  }
+
+  pause(routeId: string): void {
+    this.engine.applyAction({ type: "pauseRoute", routeId });
+    this.pushLog({ tick: this.state.tick, kind: "intervene", text: `Rutt pausad` });
+  }
+
+  resume(routeId: string): void {
+    this.engine.applyAction({ type: "resumeRoute", routeId });
+    this.pushLog({ tick: this.state.tick, kind: "intervene", text: `Rutt återupptagen` });
+  }
+
+  bumpPriority(routeId: string, delta: number): void {
+    const r = this.state.routes.find((x) => x.id === routeId);
+    if (!r) return;
+    const priority = Math.max(0, r.priority + delta);
+    this.engine.applyAction({ type: "prioritizeRoute", routeId, priority });
+  }
+
+  forceDelivery(routeId: string): void {
+    this.engine.applyAction({ type: "forceDelivery", routeId, quantity: this.config.routing.deliveryVolume });
+    this.pushLog({ tick: this.state.tick, kind: "intervene", text: `Tvingad leverans` });
+  }
+
+  // ---- Investeringar (samma modell som classic) ---------------------------
+
+  playerBuilding(cityId: string, good: Good): BuildingState | undefined {
+    return this.state.buildings.find((b) => b.cityId === cityId && b.good === good && b.ownerId === PLAYER_ID);
+  }
+
+  nextInvestCost(cityId: string, good: Good): number | undefined {
+    const costs = this.config.investment.costs[good];
+    const b = this.playerBuilding(cityId, good);
+    if (!b) return costs[0];
+    if (b.level >= 3) return undefined;
+    return costs[b.level];
+  }
+
+  isNativeGood(cityId: string, good: Good): boolean {
+    const city = this.config.cities.find((c) => c.id === cityId);
+    if (!city) return false;
+    if ((city.production[good] ?? 0) > 0) return true;
+    return city.refineries.some((r) => r.output === good);
+  }
+
+  effectAtNextLevel(cityId: string, good: Good): number {
+    const b = this.playerBuilding(cityId, good);
+    const nextLevel = b ? b.level + 1 : 1;
+    const factor = this.isNativeGood(cityId, good) ? 1 : this.config.investment.foreignFactor;
+    return this.config.investment.effectPerLevel[good] * nextLevel * factor;
+  }
+
+  canInvest(cityId: string, good: Good): boolean {
+    const cost = this.nextInvestCost(cityId, good);
+    if (cost === undefined || this.cash() < cost) return false;
+    const b = this.playerBuilding(cityId, good);
+    if (b && b.buildTicksRemaining > 0) return false;
+    return true;
+  }
+
+  invest(cityId: string, good: Good): void {
+    if (!this.canInvest(cityId, good)) return;
+    const b = this.playerBuilding(cityId, good);
+    const cost = this.nextInvestCost(cityId, good)!;
+    if (b) {
+      this.engine.applyAction({ type: "investUpgrade", cityId, good, ownerId: PLAYER_ID });
+      this.pushLog({ tick: this.state.tick, kind: "invest", text: `${goodLabel(good)} i ${this.cityName(cityId)} → nivå ${b.level + 1}  −${cost}` });
+    } else {
+      this.engine.applyAction({ type: "investBuild", cityId, good, ownerId: PLAYER_ID });
+      this.pushLog({ tick: this.state.tick, kind: "invest", text: `${goodLabel(good)} i ${this.cityName(cityId)}: bygge påbörjat  −${cost}` });
+    }
+  }
+
+  buildingStats(): BuildingStat[] {
+    return this.ledger.rows(this.state);
+  }
+
+  drainLedgerEvents(): LedgerEvent[] {
+    const out = this._ledgerEvents;
+    this._ledgerEvents = [];
+    return out;
+  }
+
+  ledgerCSV(): string {
+    return this.ledger.toCSV(this.state);
+  }
+
+  // ---- Presentationstillstånd --------------------------------------------
+
+  trend(cityId: string, good: Good): Trend {
+    if (this.history.length < 2) return "flat";
+    const cur = this.history[this.history.length - 1].prices[cityId]?.[good];
+    const past = this.history[Math.max(0, this.history.length - 1 - TREND_LOOKBACK)].prices[cityId]?.[good];
+    if (cur === undefined || past === undefined || past === 0) return "flat";
+    const rel = (cur - past) / past;
+    if (rel > TREND_EPS) return "up";
+    if (rel < -TREND_EPS) return "down";
+    return "flat";
+  }
+
+  /** Ett läsbart, kort namn för en grundad stad (id är "founded-i-x-y"). */
+  cityName(id: string): string {
+    const m = /^founded-(\d+)-/.exec(id);
+    return m ? `Stad ${Number(m[1]) + 1}` : id;
+  }
+
+  private snapshot(state = this.state): void {
+    const prices: Record<string, Record<Good, number>> = {};
+    for (const c of state.cities) {
+      prices[c.id] = {} as Record<Good, number>;
+      for (const g of GOODS) prices[c.id][g] = c.prices[g];
+    }
+    this.history.push({ prices });
+    if (this.history.length > HISTORY_LEN) this.history.shift();
+  }
+
+  private pushLog(entry: LogEntry): void {
+    this._log.push(entry);
+    if (this._log.length > 200) this._log.shift();
+  }
+}
+
+/** Kort profil-etikett för förhandsvisning: "🌾18 🪵4 🔨0". */
+export function profileLabel(profile: Partial<GoodMap>): string {
+  const icon: Record<Good, string> = { grain: "🌾", timber: "🪵", beer: "🍺", tools: "🔨" };
+  // Visa de varor geografin faktiskt ger (grain/timber/tools via noder).
+  const shown: Good[] = ["grain", "timber", "tools"];
+  return shown.map((g) => `${icon[g]}${Math.round(profile[g] ?? 0)}`).join("  ");
+}
+
+/** Summan av nod-yields i en profil (för att sortera/jämföra lägen). */
+export function profileTotal(profile: Partial<GoodMap>): number {
+  return GOODS.reduce((s, g) => s + (profile[g] ?? 0), 0);
+}
+
+/** Referens till råvaru-yields (för legend/tooltip). */
+export { RESOURCE_YIELD };
+
+function signed(n: number): string {
+  const sign = n > 0 ? "+" : n < 0 ? "−" : "";
+  return `${sign}${Math.abs(Math.round(n)).toLocaleString("sv-SE")} mynt`;
+}

@@ -1,0 +1,183 @@
+import type { GoodMap, SimConfig } from "./types";
+
+/**
+ * Standardkonfiguration för prototypen — 3 städer, 4 varor, 2 förädlingskedjor.
+ * All speldata bor här (inte i UI eller engine-logik) enligt §9 i handoff.
+ * Siffror är startvärden; tuning dokumenteras i TUNING.md.
+ *
+ * Prismodellen (§4):
+ *   targetPrice = basePrice * clamp(desiredStock / currentStock, floor, ceil)
+ *   price += (targetPrice - price) * convergenceRate
+ *   desiredStock = population * consumptionPerCapita * bufferFactor
+ *
+ * decayRate är sänkan (spoilage/förslitning) som håller lagren begränsade i en
+ * handelslös simulering — utan den skulle producentstäder svämma över (test:stability).
+ *
+ * INTERDEPENDENS (0.3, M7): städerna är MEDVETET beroende av varandra. Varje stad
+ * exporterar sin specialitet och har rejält UNDERSKOTT på minst 2 varor (inkl. en
+ * förädlad). Utan handel pegar bristvarorna i taket — det ÄR knapphetssignalen som
+ * håller rutterna lönsamma permanent (test:trade-persists) och gör byggnader i
+ * bristvaror lönsamma. Konsekvens: prisjämvikten mäts numera i det ÖPPNA systemet
+ * (med rutter). test:stability sanity-testar bara att det slutna systemet är
+ * begränsat/finit/lågoscillerande — inte att varje pris "andas" (scarcity är by design).
+ *
+ *   Efterfrågan/tick (pop×konsumtion):   A: grain10 timber10 beer5 tools3
+ *                                        B: grain8  timber8  beer4 tools2.4
+ *                                        C: grain6  timber6  beer3 tools1.8
+ *   Riktbild:  A = spannmålsexportör, brist timmer+verktyg
+ *              B = bryggeristad (import grain→brygg→export öl), brist spannmål+timmer
+ *              C = skog/smedja (timmer+verktyg-exportör), brist spannmål+öl
+ *   Handelsgraf: grain A→B,A→C · timmer C→A,C→B · verktyg C→A · öl B→C
+ */
+
+/** Konsumtion per invånare per tick. Timmer/verktyg konsumeras "långsamt överallt". */
+const CONSUMPTION_PER_CAPITA: GoodMap = {
+  grain: 0.1,
+  beer: 0.05,
+  tools: 0.03,
+  timber: 0.1,
+};
+
+/** Baspriser enligt §4. */
+const BASE_PRICES: GoodMap = {
+  grain: 10,
+  timber: 15,
+  beer: 30,
+  tools: 50,
+};
+
+export function createDefaultConfig(seed = 1): SimConfig {
+  return {
+    seed,
+    consumptionPerCapita: CONSUMPTION_PER_CAPITA,
+    productionNoise: 0.1,
+    basePrices: BASE_PRICES,
+    convergenceRate: 0.05,
+    bufferFactor: 10,
+    decayRate: 0.05,
+    priceFloorFactor: 0.25,
+    priceCeilFactor: 4,
+    // Frakt: fast avgift + per enhet + 5 tickars restid (kapitalbindning).
+    // Restiden gör att boten måste förutse priset vid framkomst, inte avfärd.
+    freight: { fixedFee: 30, perUnitFee: 0.3, travelTime: 5 },
+    // Stora order trycker priset mot handlaren (§5).
+    marketImpactCoeff: 0.5,
+    // Säsong av som default (amplitude 0) — bakas på i tuning/arbitrage för att
+    // skapa det andra skill-trappsteget (spreadar som öppnas/stängs cykliskt).
+    // Faser spridda per vara så olika marknader toppar vid olika tidpunkter.
+    seasonality: {
+      amplitude: 0,
+      period: 120,
+      phase: { grain: 0, timber: Math.PI / 2, beer: Math.PI, tools: (3 * Math.PI) / 2 },
+    },
+    // Autonoma handelsrutter (M4.5). Inga rutter finns förrän de aktiveras via
+    // applyAction; parametrarna nedan styr de autonoma handlarnas beteende.
+    // marginThreshold + frakt lämnar en kvarvarande spread (test:convergence).
+    routing: {
+      activationFee: 100,
+      deliveryVolume: 40,
+      sourceStockFraction: 0.4,
+      marginThreshold: 10,
+      // Kapacitet = antal öppningsbara leder (3). Peg-fix (0.3 §0 återställd, M7):
+      // med 3 djupa underskott men bara 2 samtidiga leveranser underbetjänades
+      // importörerna och pegade i taket permanent — en död prissignal. Återställt
+      // till 3 (som §0 uttryckligen förutsåg) så alla tre leder kan flöda och
+      // marknaden andas av taket. Agensen kommer ändå från produktionsinvesteringar
+      // (§1), inte logistikslottar.
+      globalMaxConcurrent: 3,
+    },
+    // Produktionsinvesteringar (0.3 "Investeraren"). Kostnadskurvan är brant —
+    // kapital är spelarens riktiga knapphet. Effekt = produktionsbonus per tick;
+    // ägaren får utdelning på det ABSORBERADE värdet (min(efterfrågan, lager)/lager) —
+    // mättade marknader ger nästan ingen utdelning (ingen penningmaskin), knappa
+    // marknader ger full utdelning. Dubbel effekt: utdelning + billigare egna inköp.
+    investment: {
+      costs: {
+        grain: [800, 2000, 5000],
+        timber: [800, 2000, 5000],
+        beer: [1200, 3000, 7500],
+        tools: [1500, 4000, 10000],
+      },
+      buildTime: 20,
+      // Bonus/tick per nivå ≈ halva stadens basvärde för varan (native).
+      effectPerLevel: { grain: 12, timber: 12, beer: 3, tools: 2 },
+      // Städer utan native produktion bygger med halv effekt (komparativa fördelar).
+      foreignFactor: 0.5,
+      // 50 % av absorberat värde betalas löpande som utdelning till ägaren.
+      dividendShare: 0.5,
+    },
+    // Inga handlare i städsimuleringar (M2/M3); arbitrage-testet lägger till dem.
+    traders: [],
+    cities: [
+      {
+        id: "A",
+        name: "Stad A (spannmålsbygd)",
+        population: 100,
+        // Spannmålsexportör (~2× egen efterfrågan). Underskott på timmer och verktyg
+        // (förädlat) → importerar båda permanent. Öl nätt självförsörjt. Måttliga
+        // gradienter: exportören flödar inte till golvet, bristvaran pegar inte i taket
+        // när rutten är aktiv → rutten förblir lönsam utan att bli pengafontän.
+        production: { grain: 20, beer: 8, tools: 2, timber: 8 },
+        refineries: [],
+        startInventory: { grain: 90, beer: 60, tools: 12, timber: 30 },
+      },
+      {
+        id: "B",
+        name: "Stad B (bryggeristad)",
+        population: 80,
+        // Bryggeristad: underskott på spannmål (import från A → bryggeri) och timmer.
+        // Bryggeriet förädlar importerat spannmål → öl som exporteras (särskilt till C).
+        production: { grain: 8, beer: 5, tools: 4, timber: 6 },
+        refineries: [
+          // Spannmål → öl (körs bara när marginalen är positiv). Låg cap håller
+          // spannmålsdraget under ruttkapaciteten så importören inte pegar i taket.
+          { input: "grain", output: "beer", inputPerOutput: 2, capacityPerTick: 2 },
+        ],
+        startInventory: { grain: 40, beer: 44, tools: 40, timber: 24 },
+      },
+      {
+        id: "C",
+        name: "Stad C (skog & smedja)",
+        population: 60,
+        // Skog & smedja: timmerexportör (~4×) + smedjan förädlar timmer → verktyg
+        // (export till A). Underskott på spannmål och öl (förädlat) → import.
+        production: { grain: 4, beer: 2, tools: 1, timber: 24 },
+        refineries: [
+          // Timmer → verktyg (körs bara när marginalen är positiv)
+          { input: "timber", output: "tools", inputPerOutput: 3, capacityPerTick: 3 },
+        ],
+        startInventory: { grain: 24, beer: 20, tools: 20, timber: 130 },
+      },
+    ],
+  };
+}
+
+/**
+ * Kartläge (0.4 "Grundaren"). Delar alla globala parametrar med classic-läget men
+ * startar UTAN förplacerade städer — spelaren/boten grundar dem fritt på en
+ * procedurgenererad karta. Geografin (klustrade resursnoder) skapar specialisering
+ * och interdependens automatiskt, så vi slipper handkodade produktionsprofiler.
+ * Grov balans: siffrorna testar STRUKTUR ("var?" avgör), inte finjustering.
+ */
+export function createMapConfig(seed = 1): SimConfig {
+  const config = createDefaultConfig(seed);
+  config.cities = []; // tom karta — allt grundas via foundCity
+  config.map = {
+    width: 40,
+    height: 30,
+    waterFraction: 0.12,
+    forestFraction: 0.22,
+    mountainFraction: 0.18,
+    resourceDensity: 0.5,
+  };
+  config.founding = {
+    cost: 5000,
+    rangeRadius: 14,
+    exclusionRadius: 5,
+    harvestRadius: 4,
+    startPopulation: 80,
+    startInventory: { grain: 40, timber: 30, beer: 30, tools: 20 },
+    refineryCapacity: 3,
+  };
+  return config;
+}

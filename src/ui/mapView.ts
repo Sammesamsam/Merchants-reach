@@ -1,0 +1,578 @@
+/**
+ * Kartvy (0.4 "Grundaren"). En självständig vy vid sidan av classic-UI:t: tom
+ * karta, informerat startval, grunda 2–3 städer, koppla rutter, se ekonomin leva.
+ *
+ * Fult är fint — funktion före polish. Canvas för terräng/noder/städer/omland,
+ * HTML-paneler för grundnings-förhandsvisning, rutter, byggnader, logg. Dopamin-
+ * lagret (+$-floats, toasts, tickande nettoförmögenhet) följer med.
+ */
+
+import { MapController, profileLabel, MAP_START_CASH } from "./mapGame";
+import type { SitePreview } from "./mapGame";
+import { GOODS } from "../engine/types";
+import type { Good } from "../engine/types";
+import type { Terrain, Resource } from "../engine/map";
+import { goodLabel, goodIcon, money } from "./game";
+import type { LedgerEvent } from "../telemetry/buildingLedger";
+
+const CELL = 16;
+
+const TERRAIN_COLOR: Record<Terrain, string> = {
+  water: "#27506b",
+  plain: "#a9bd63",
+  forest: "#3f6f33",
+  mountain: "#8a8792",
+};
+const RESOURCE_GLYPH: Record<Resource, string> = { grain: "🌾", timber: "🪵", ore: "⛏" };
+
+interface FloatMsg {
+  x: number;
+  y: number;
+  text: string;
+  kind: string;
+  born: number;
+}
+
+export function mountMapView(root: HTMLElement, seed: number): () => void {
+  let controller = new MapController(seed);
+  let playing = false;
+  let speed = 1;
+  let timer: number | undefined;
+  let foundMode = true;
+  let selectedCity: string | null = null;
+  let hover: { x: number; y: number } | null = null;
+  let debug = false;
+  const floats: FloatMsg[] = [];
+  const causalLog: LedgerEvent[] = [];
+  let targetNetWorth = controller.netWorth();
+  let shownNetWorth = targetNetWorth;
+  const dividendAccum = new Map<string, number>();
+
+  root.innerHTML = `
+    <div class="mv-toolbar">
+      <div class="mv-seed">
+        <label>Seed <input type="number" id="mv-seed" value="${seed}" /></label>
+        <button class="btn" id="mv-newmap">🗺 Ny karta</button>
+      </div>
+      <div class="mv-play">
+        <button class="btn btn-primary" id="mv-playpause">▶ Spela</button>
+        <button class="btn" id="mv-step">⏭ Steg</button>
+        <span class="mv-speeds" id="mv-speeds">
+          <button class="btn speed selected" data-speed="1">1×</button>
+          <button class="btn speed" data-speed="2">2×</button>
+          <button class="btn speed" data-speed="4">4×</button>
+        </span>
+      </div>
+      <div class="mv-stats">
+        <div class="stat"><span class="stat-label">Nettoförmögenhet</span><span class="stat-value" id="mv-networth">—</span></div>
+        <div class="stat"><span class="stat-label">Kassa</span><span class="stat-value" id="mv-cash">—</span></div>
+        <div class="stat"><span class="stat-label">Dag</span><span class="stat-value" id="mv-day">0</span></div>
+      </div>
+      <div class="mv-modes">
+        <button class="btn btn-primary" id="mv-found">🏗 Grunda: PÅ</button>
+        <button class="btn" id="mv-debug">🐛 Debug</button>
+      </div>
+    </div>
+    <div class="mv-body">
+      <div class="mv-canvas-wrap">
+        <canvas id="mv-canvas" width="${controller.map.width * CELL}" height="${controller.map.height * CELL}"></canvas>
+        <div class="mv-floats" id="mv-floats"></div>
+        <div class="mv-legend">
+          🌾 spannmål (slätt) · 🪵 timmer (skog) · ⛏ malm→verktyg (berg) · vatten = spärr ·
+          grön ring = omland (skörd) · röd ring = ensamrätt
+        </div>
+      </div>
+      <aside class="mv-panel">
+        <div id="mv-side"></div>
+        <h3>Rutter</h3>
+        <div id="mv-routes"></div>
+        <h3>Logg</h3>
+        <div class="log" id="mv-log"></div>
+        <section class="mv-debug" id="mv-debug-section" style="display:none">
+          <h3>📊 Analys</h3>
+          <button class="btn" id="mv-export">⬇ Byggnads-CSV</button>
+          <div class="causal-log" id="mv-causal"></div>
+        </section>
+      </aside>
+    </div>
+    <div class="toasts" id="mv-toasts"></div>
+  `;
+
+  const canvas = root.querySelector<HTMLCanvasElement>("#mv-canvas")!;
+  const ctx = canvas.getContext("2d")!;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+
+  function $(id: string): HTMLElement {
+    return root.querySelector<HTMLElement>(`#${id}`)!;
+  }
+
+  // ---- Rendering av kartan ------------------------------------------------
+  function cityPixel(pos: { x: number; y: number }): { px: number; py: number } {
+    return { px: (pos.x + 0.5) * CELL, py: (pos.y + 0.5) * CELL };
+  }
+
+  function drawMap(): void {
+    const map = controller.map;
+    // Terräng.
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        const t = map.tiles[y * map.width + x];
+        ctx.fillStyle = TERRAIN_COLOR[t.terrain];
+        ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+        if (t.resource) {
+          ctx.font = `${CELL - 4}px serif`;
+          ctx.fillText(RESOURCE_GLYPH[t.resource], (x + 0.5) * CELL, (y + 0.5) * CELL + 1);
+        }
+      }
+    }
+    const state = controller.state;
+    const own = controller.ownCities(state);
+
+    // Grundningsläge: ensamrätts-radie runt varje stad + omland/markör vid hover.
+    if (foundMode) {
+      for (const c of own) {
+        if (!c.pos) continue;
+        const { px, py } = cityPixel(c.pos);
+        ring(px, py, controller.founding.exclusionRadius * CELL, "rgba(220,80,80,0.9)", "rgba(220,80,80,0.10)");
+      }
+      if (hover) {
+        const preview = controller.previewSite(hover.x, hover.y, state);
+        const { px, py } = cityPixel(hover);
+        ring(px, py, controller.founding.harvestRadius * CELL, "rgba(120,220,120,0.95)", "rgba(120,220,120,0.10)");
+        ctx.fillStyle = preview.valid ? "rgba(120,220,120,0.55)" : "rgba(220,80,80,0.5)";
+        ctx.fillRect(hover.x * CELL, hover.y * CELL, CELL, CELL);
+        ctx.strokeStyle = preview.valid ? "#eaffea" : "#ffdada";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(hover.x * CELL + 1, hover.y * CELL + 1, CELL - 2, CELL - 2);
+      }
+    }
+
+    // Städer.
+    for (const c of own) {
+      if (!c.pos) continue;
+      const { px, py } = cityPixel(c.pos);
+      ctx.beginPath();
+      ctx.arc(px, py, CELL * 0.42, 0, Math.PI * 2);
+      ctx.fillStyle = c.id === selectedCity ? "#ffd76a" : "#e8b13a";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = c.id === selectedCity ? "#ffffff" : "#7a5a10";
+      ctx.stroke();
+      ctx.fillStyle = "#10131a";
+      ctx.font = `bold ${CELL - 5}px sans-serif`;
+      ctx.fillText("⚑", px, py + 1);
+    }
+
+    // Paket i transit (ekonomin lever).
+    for (const r of controller.playerRoutes(state)) {
+      const d = r.delivery;
+      if (!d) continue;
+      const dest = own.find((c) => c.id === d.dest);
+      const srcId = r.from === d.dest ? r.to : r.from;
+      const src = own.find((c) => c.id === srcId);
+      if (!dest?.pos || !src?.pos) continue;
+      const progress = 1 - d.arrivalIn / controller.config.freight.travelTime;
+      const a = cityPixel(src.pos);
+      const b = cityPixel(dest.pos);
+      const px = a.px + (b.px - a.px) * progress;
+      const py = a.py + (b.py - a.py) * progress;
+      ctx.font = `${CELL - 4}px serif`;
+      ctx.fillText(goodIcon(d.good), px, py);
+    }
+  }
+
+  function ring(px: number, py: number, radius: number, stroke: string, fill: string): void {
+    ctx.beginPath();
+    ctx.arc(px, py, radius, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // ---- Sidopanel ----------------------------------------------------------
+  function renderSide(): void {
+    const host = $("mv-side");
+    if (foundMode) {
+      host.innerHTML = renderFoundingCard();
+      return;
+    }
+    if (selectedCity) {
+      host.innerHTML = renderBuildPanel(selectedCity);
+      return;
+    }
+    host.innerHTML = `<p class="mv-hint">Klicka en stad för att investera i produktion, eller slå på <strong>🏗 Grunda</strong> för att grunda fler städer.</p>`;
+  }
+
+  function renderFoundingCard(): string {
+    const preview: SitePreview | null = hover ? controller.previewSite(hover.x, hover.y) : null;
+    const own = controller.ownCities();
+    const intro = `<p class="mv-hint">Hovra över kartan för att se omlandet. ${own.length === 0 ? "Din <strong>första stad är gratis</strong> och kan placeras var som helst på land." : `Nästa stad måste ligga inom räckvidd (${controller.founding.rangeRadius} rutor) från en egen stad, men utanför ensamrätten (${controller.founding.exclusionRadius}).`}</p>`;
+    if (!preview) {
+      return `<div class="mv-card">${intro}<p class="mv-muted">Ingen ruta vald.</p></div>`;
+    }
+    const cls = preview.valid ? "ok" : "bad";
+    return `<div class="mv-card">
+      ${intro}
+      <div class="mv-preview ${cls}">
+        <div class="mv-preview-head">Läge (${preview.x}, ${preview.y})</div>
+        <div class="mv-profile">${profileLabel(preview.profile)}</div>
+        <div class="mv-reason">${preview.valid ? "✓ " : "✗ "}${preview.reason}</div>
+        <button class="btn ${preview.valid ? "btn-primary" : ""}" id="mv-do-found" ${preview.valid ? "" : "disabled"}>
+          Grunda här · ${preview.cost} mynt
+        </button>
+      </div>
+    </div>`;
+  }
+
+  function renderBuildPanel(cityId: string): string {
+    const city = controller.state.cities.find((c) => c.id === cityId);
+    if (!city) return "";
+    const rows = GOODS.map((g) => {
+      const b = controller.playerBuilding(cityId, g);
+      const native = controller.isNativeGood(cityId, g);
+      const cost = controller.nextInvestCost(cityId, g);
+      const effect = controller.effectAtNextLevel(cityId, g);
+      const level = b?.level ?? 0;
+      const building = b && b.buildTicksRemaining > 0;
+      const affordable = controller.canInvest(cityId, g);
+      let action: string;
+      if (building) {
+        const pct = Math.round((1 - b!.buildTicksRemaining / controller.config.investment.buildTime) * 100);
+        action = `<div class="bp-progress"><div class="bp-fill" style="width:${pct}%"></div><span>${b!.buildTicksRemaining}d</span></div>`;
+      } else if (cost === undefined) {
+        action = `<span class="bp-max">Max ✦</span>`;
+      } else {
+        action = `<button class="btn ${affordable ? "btn-primary" : ""} bp-btn" ${affordable ? "" : "disabled"} data-build="${g}">
+          ${level > 0 ? `→ ${level + 1}` : "Bygg"} · ${cost}<br><small>+${effect.toFixed(0)}/d ${goodIcon(g)}</small>
+        </button>`;
+      }
+      return `<div class="bp-row">
+        <div class="bp-good"><span class="bp-icon">${goodIcon(g)}</span>
+          <div><div class="bp-name">${goodLabel(g)} ${native ? '<span class="bp-native">native</span>' : '<span class="bp-foreign">import</span>'}</div>
+          <span class="mv-price">pris ${city.prices[g].toFixed(1)} · lager ${Math.round(city.inventory[g])}</span></div>
+        </div>
+        <div class="bp-action">${action}</div>
+      </div>`;
+    }).join("");
+    return `<div class="mv-card">
+      <div class="bp-head"><strong>${controller.cityName(cityId)}</strong> <small>(${city.pos?.x},${city.pos?.y}) · ${city.population} inv</small>
+        <button class="bp-close" id="mv-deselect">✕</button></div>
+      <p class="mv-hint">Investera där varan är knapp — utdelning på det marknaden faktiskt köper.</p>
+      <div class="bp-rows">${rows}</div>
+    </div>`;
+  }
+
+  function renderRoutes(): void {
+    const host = $("mv-routes");
+    const own = controller.ownCities();
+    if (own.length < 2) {
+      host.innerHTML = `<p class="mv-muted">Grunda minst två städer för att koppla rutter.</p>`;
+      return;
+    }
+    const pairs: string[] = [];
+    for (let i = 0; i < own.length; i++) {
+      for (let j = i + 1; j < own.length; j++) {
+        const a = own[i].id;
+        const b = own[j].id;
+        const r = controller.routeBetween(a, b);
+        if (!r) {
+          pairs.push(`<div class="route-card inactive">
+            <div class="route-title">${controller.cityName(a)} – ${controller.cityName(b)}</div>
+            <div class="route-actions">
+              <select class="good-select" data-from="${a}" data-to="${b}">
+                <option value="">Auto (bästa)</option>
+                ${GOODS.map((g) => `<option value="${g}">${goodIcon(g)} ${goodLabel(g)}</option>`).join("")}
+              </select>
+              <button class="btn btn-primary" data-open="${a}|${b}">Öppna · ${controller.config.routing.activationFee}</button>
+            </div>
+          </div>`);
+        } else {
+          const d = r.delivery;
+          const status = d
+            ? `<span class="badge shipping">🚚 ${d.quantity} ${goodIcon(d.good)} → ${controller.cityName(d.dest)} · ${d.arrivalIn}d</span>`
+            : r.active
+              ? `<span class="badge idle">Söker spread…</span>`
+              : `<span class="badge paused">⏸ Pausad</span>`;
+          pairs.push(`<div class="route-card ${r.active ? "active" : "paused"}">
+            <div class="route-title">${controller.cityName(a)} – ${controller.cityName(b)} ${r.good ? `<small>(${goodLabel(r.good)})</small>` : ""}</div>
+            <div class="route-status">${status}</div>
+            <div class="route-meta"><span class="prio">Prio ${r.priority}</span>
+              <button class="btn tiny" data-prio="${r.id}" data-d="-1">−</button>
+              <button class="btn tiny" data-prio="${r.id}" data-d="1">+</button></div>
+            <div class="route-actions">
+              ${r.active
+                ? `<button class="btn" data-pause="${r.id}">⏸</button>`
+                : `<button class="btn btn-primary" data-resume="${r.id}">▶</button>`}
+              <button class="btn btn-force" data-force="${r.id}">⚡ Tvinga</button>
+            </div>
+          </div>`);
+        }
+      }
+    }
+    host.innerHTML = pairs.join("");
+  }
+
+  function renderLog(): void {
+    const host = $("mv-log");
+    host.innerHTML = controller.log
+      .slice(-14)
+      .reverse()
+      .map((e) => `<div class="log-row log-${e.kind}"><span class="log-tick">d${e.tick}</span>${e.text}</div>`)
+      .join("");
+  }
+
+  function renderCausal(): void {
+    if (!debug) return;
+    const host = $("mv-causal");
+    const rows = causalLog.slice(-20).reverse();
+    host.innerHTML = rows.length
+      ? rows.map((e) => {
+          const icon = e.kind === "breakeven" ? "🎉" : e.kind === "bleeding" ? "💸" : "📉";
+          return `<div class="causal-row causal-${e.kind}"><span class="log-tick">d${e.day}</span>${icon} ${e.text}</div>`;
+        }).join("")
+      : `<div class="causal-empty">Inga händelser än.</div>`;
+  }
+
+  function renderFloats(): void {
+    const host = $("mv-floats");
+    const now = performance.now();
+    host.innerHTML = floats
+      .map((f) => {
+        const age = (now - f.born) / 1200;
+        if (age > 1) return "";
+        return `<div class="mv-float float-${f.kind}" style="left:${f.x}px;top:${f.y - age * 30}px;opacity:${1 - age}">${f.text}</div>`;
+      })
+      .join("");
+    while (floats.length && now - floats[0].born > 1200) floats.shift();
+  }
+
+  function spawnFloat(cityId: string, text: string, kind: string): void {
+    const c = controller.ownCities().find((x) => x.id === cityId);
+    if (!c?.pos) return;
+    const { px, py } = cityPixel(c.pos);
+    floats.push({ x: px, y: py, text, kind, born: performance.now() });
+  }
+
+  function spawnToast(text: string, kind: string): void {
+    const node = document.createElement("div");
+    node.className = `toast toast-${kind}`;
+    node.textContent = text;
+    $("mv-toasts").appendChild(node);
+    window.setTimeout(() => node.classList.add("leaving"), 4200);
+    node.addEventListener("transitionend", () => node.remove());
+  }
+
+  function render(): void {
+    drawMap();
+    $("mv-day").textContent = String(controller.state.tick);
+    $("mv-cash").textContent = money(controller.cash());
+    targetNetWorth = controller.netWorth();
+    renderSide();
+    renderRoutes();
+    renderLog();
+    renderCausal();
+  }
+
+  // ---- Speltick -----------------------------------------------------------
+  function doTick(): void {
+    const { arrivals } = controller.tick();
+    for (const a of arrivals) {
+      spawnFloat(a.cityId, money(a.profit, true), a.profit >= 0 ? "gain" : "loss");
+    }
+    for (const d of controller.lastDividends) {
+      const acc = (dividendAccum.get(d.cityId) ?? 0) + d.amount;
+      if (acc >= 3) {
+        spawnFloat(d.cityId, `+${Math.round(acc)} 💰`, "dividend");
+        dividendAccum.set(d.cityId, 0);
+      } else {
+        dividendAccum.set(d.cityId, acc);
+      }
+    }
+    for (const ev of controller.drainLedgerEvents()) {
+      causalLog.push(ev);
+      if (debug) {
+        if (ev.kind === "breakeven") spawnToast(`🎉 ${ev.text}`, "good");
+        else if (ev.kind === "bleeding") spawnToast(`💸 ${ev.text}`, "bad");
+      }
+    }
+    if (causalLog.length > 60) causalLog.splice(0, causalLog.length - 60);
+    render();
+  }
+
+  function loopDelay(): number {
+    return 450 / speed;
+  }
+  function scheduleNext(): void {
+    if (!playing) return;
+    timer = window.setTimeout(() => {
+      doTick();
+      scheduleNext();
+    }, loopDelay());
+  }
+  function setPlaying(next: boolean): void {
+    playing = next;
+    const btn = $("mv-playpause");
+    btn.textContent = playing ? "⏸ Pausa" : "▶ Spela";
+    btn.classList.toggle("btn-primary", !playing);
+    if (playing) scheduleNext();
+    else if (timer !== undefined) window.clearTimeout(timer);
+  }
+
+  function animate(): void {
+    const diff = targetNetWorth - shownNetWorth;
+    shownNetWorth = Math.abs(diff) > 0.5 ? shownNetWorth + diff * 0.18 : targetNetWorth;
+    $("mv-networth").textContent = money(shownNetWorth);
+    renderFloats();
+    raf = requestAnimationFrame(animate);
+  }
+  let raf = requestAnimationFrame(animate);
+
+  // ---- Interaktion --------------------------------------------------------
+  function tileFromEvent(ev: MouseEvent): { x: number; y: number } | null {
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.floor(((ev.clientX - rect.left) / rect.width) * controller.map.width);
+    const y = Math.floor(((ev.clientY - rect.top) / rect.height) * controller.map.height);
+    if (x < 0 || y < 0 || x >= controller.map.width || y >= controller.map.height) return null;
+    return { x, y };
+  }
+
+  canvas.addEventListener("mousemove", (ev) => {
+    const t = tileFromEvent(ev);
+    if (t && (!hover || hover.x !== t.x || hover.y !== t.y)) {
+      hover = t;
+      drawMap();
+      if (foundMode) renderSide();
+    }
+  });
+  canvas.addEventListener("mouseleave", () => {
+    hover = null;
+    drawMap();
+  });
+  canvas.addEventListener("click", (ev) => {
+    const t = tileFromEvent(ev);
+    if (!t) return;
+    if (foundMode) {
+      const id = controller.foundCity(t.x, t.y);
+      if (id) {
+        spawnToast(`⚑ ${controller.cityName(id)} grundad`, "good");
+        render();
+      }
+      return;
+    }
+    // Väljarläge: klicka en stad för byggpanel.
+    const city = controller.ownCities().find((c) => c.pos && c.pos.x === t.x && c.pos.y === t.y);
+    selectedCity = city ? (selectedCity === city.id ? null : city.id) : null;
+    render();
+  });
+
+  // Sidopanel + rutter (delegerad klickhantering).
+  root.addEventListener("click", (ev) => {
+    const el = ev.target as HTMLElement;
+    if (el.closest("#mv-do-found") && hover) {
+      const id = controller.foundCity(hover.x, hover.y);
+      if (id) spawnToast(`⚑ ${controller.cityName(id)} grundad`, "good");
+      render();
+      return;
+    }
+    if (el.closest("#mv-deselect")) {
+      selectedCity = null;
+      render();
+      return;
+    }
+    const build = el.closest<HTMLElement>("[data-build]");
+    if (build && selectedCity && !(build as HTMLButtonElement).disabled) {
+      controller.invest(selectedCity, build.dataset.build as Good);
+      render();
+      return;
+    }
+    const open = el.closest<HTMLElement>("[data-open]");
+    if (open) {
+      const [a, b] = open.dataset.open!.split("|");
+      const sel = root.querySelector<HTMLSelectElement>(`select[data-from="${a}"][data-to="${b}"]`);
+      const good = sel && sel.value ? (sel.value as Good) : undefined;
+      controller.activateRoute(a, b, good);
+      render();
+      return;
+    }
+    const pause = el.closest<HTMLElement>("[data-pause]");
+    if (pause) { controller.pause(pause.dataset.pause!); render(); return; }
+    const resume = el.closest<HTMLElement>("[data-resume]");
+    if (resume) { controller.resume(resume.dataset.resume!); render(); return; }
+    const force = el.closest<HTMLElement>("[data-force]");
+    if (force) { controller.forceDelivery(force.dataset.force!); render(); return; }
+    const prio = el.closest<HTMLElement>("[data-prio]");
+    if (prio) { controller.bumpPriority(prio.dataset.prio!, Number(prio.dataset.d)); render(); return; }
+  });
+
+  // Verktygsrad.
+  $("mv-playpause").addEventListener("click", () => setPlaying(!playing));
+  $("mv-step").addEventListener("click", () => { if (!playing) doTick(); });
+  $("mv-speeds").addEventListener("click", (ev) => {
+    const b = (ev.target as HTMLElement).closest<HTMLElement>(".speed");
+    if (!b) return;
+    speed = Number(b.dataset.speed);
+    for (const s of root.querySelectorAll<HTMLElement>(".mv-speeds .speed")) {
+      s.classList.toggle("selected", Number(s.dataset.speed) === speed);
+    }
+  });
+  $("mv-found").addEventListener("click", () => {
+    foundMode = !foundMode;
+    const btn = $("mv-found");
+    btn.textContent = `🏗 Grunda: ${foundMode ? "PÅ" : "AV"}`;
+    btn.classList.toggle("btn-primary", foundMode);
+    if (foundMode) selectedCity = null;
+    render();
+  });
+  $("mv-debug").addEventListener("click", () => {
+    debug = !debug;
+    $("mv-debug").classList.toggle("btn-primary", debug);
+    $("mv-debug-section").style.display = debug ? "" : "none";
+    render();
+  });
+  $("mv-export").addEventListener("click", () => {
+    const blob = new Blob([controller.ledgerCSV()], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `map-buildings-day${controller.state.tick}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+  $("mv-newmap").addEventListener("click", () => {
+    const input = root.querySelector<HTMLInputElement>("#mv-seed")!;
+    const newSeed = Number(input.value) || 1;
+    setPlaying(false);
+    controller = new MapController(newSeed);
+    canvas.width = controller.map.width * CELL;
+    canvas.height = controller.map.height * CELL;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    selectedCity = null;
+    hover = null;
+    foundMode = true;
+    floats.length = 0;
+    causalLog.length = 0;
+    dividendAccum.clear();
+    const fb = $("mv-found");
+    fb.textContent = "🏗 Grunda: PÅ";
+    fb.classList.add("btn-primary");
+    targetNetWorth = shownNetWorth = controller.netWorth();
+    render();
+  });
+
+  render();
+
+  // Cleanup-hook (om vyn byts bort).
+  return () => {
+    if (timer !== undefined) window.clearTimeout(timer);
+    cancelAnimationFrame(raf);
+  };
+}
+
+// referens så importen inte fälls av noUnusedLocals när MAP_START_CASH exponeras för test/UI
+export { MAP_START_CASH };

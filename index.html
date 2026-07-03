@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="sv">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>The Merchant's Reach — prototyp 0.2</title>
+    <link rel="stylesheet" href="/src/ui/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">⚓</span>
+        <div>
+          <h1>The Merchant's Reach</h1>
+          <p class="subtitle">Investeraren — prototyp 0.3</p>
+        </div>
+      </div>
+
+      <div class="stats">
+        <div class="stat networth">
+          <span class="stat-label">Nettoförmögenhet</span>
+          <span class="stat-value" id="networth">—</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Kassa</span>
+          <span class="stat-value" id="cash">—</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">Dag</span>
+          <span class="stat-value" id="day">0</span>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="view-toggle" id="view-toggle">
+          <button class="btn view-btn selected" data-view="classic">Classic</button>
+          <button class="btn view-btn" data-view="map">🗺 Karta 0.4</button>
+        </div>
+        <button id="playpause" class="btn btn-primary">▶ Spela</button>
+        <button id="step" class="btn">⏭ Steg</button>
+        <div class="speeds" id="speeds">
+          <button class="btn speed" data-speed="1">1×</button>
+          <button class="btn speed" data-speed="2">2×</button>
+          <button class="btn speed" data-speed="4">4×</button>
+        </div>
+        <button id="debug-toggle" class="btn" title="Analysläge (ROI, orsakslogg, milstolpar)">🐛 Debug</button>
+      </div>
+    </header>
+
+    <main class="layout" id="classic-view">
+      <section class="map-wrap">
+        <div class="map" id="map">
+          <svg class="lanes" viewBox="0 0 100 100" preserveAspectRatio="none" id="lanes"></svg>
+          <div class="nodes" id="nodes"></div>
+          <div class="parcels" id="parcels"></div>
+          <div class="floats" id="floats"></div>
+          <div class="build-panel hidden" id="build-panel"></div>
+        </div>
+        <div class="events-bar" id="events-bar">
+          Du är investeraren: öppna rutter OCH bygg produktion i städerna. Klicka en stad
+          för att investera. Låt strukturen arbeta — kliv fram vid chock. ▲ pris upp · ▼ pris ned.
+        </div>
+      </section>
+
+      <aside class="panel">
+        <h2>Handelsleder</h2>
+        <div class="routes" id="routes"></div>
+
+        <h2>Utlös händelse</h2>
+        <p class="hint">Chocker är möjligheter. Reagera — prioritera eller tvinga rätt rutt.</p>
+        <div class="shocks" id="shocks"></div>
+
+        <h2>Logg</h2>
+        <div class="log" id="log"></div>
+
+        <section class="debug-only" id="debug-section">
+          <h2>📊 Analys <small>(debug)</small></h2>
+          <p class="hint">Orsakslogg + milstolpar. Payback ≈ kvar / rullande utdelning/dag (extrapolerad historik, ingen prognos).</p>
+          <button class="btn" id="export-csv">⬇ Exportera byggnads-CSV</button>
+          <div class="causal-log" id="causal-log"></div>
+        </section>
+      </aside>
+    </main>
+
+    <section class="map-view hidden" id="map-view"></section>
+
+    <div class="toasts" id="toasts"></div>
+
+    <script type="module" src="/src/ui/main.ts"></script>
+  </body>
+</html>

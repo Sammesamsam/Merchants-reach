@@ -1,0 +1,302 @@
+# TUNING.md — The Merchant's Reach, Prototyp 0.1–0.2
+
+Logg över balansparametrar och observationer. Uppdateras vid varje tuning-pass.
+
+## Nuvarande parametrar (t.o.m. M4.5a)
+
+Alla värden bor i [`src/engine/config.ts`](src/engine/config.ts).
+
+| Parameter | Värde | Roll |
+|---|---|---|
+| `convergenceRate` | 0.05 | Trögrörlighet — huvudbalansknappen (§4) |
+| `bufferFactor` | 10 | `desiredStock = pop × konsumtion × buffer` |
+| `decayRate` | 0.05 | Sänka (spoilage) som håller lagren begränsade |
+| `productionNoise` | 0.10 | Amplitud på seedat produktionsbrus (±10 %) |
+| `priceFloorFactor` / `priceCeilFactor` | 0.25 / 4 | Pristak/golv som andel av baspris (§4) |
+| `freight.fixedFee` | 30 | Fast fraktavgift per resa |
+| `freight.perUnitFee` | 0.3 | Fraktavgift per lastenhet |
+| `freight.travelTime` | 5 | Tickar per resa (kapitalbindning) |
+| `marketImpactCoeff` | 0.5 | Hur hårt stora order trycker priset mot handlaren (§5) |
+
+### Ruttparametrar (M4.5a, prototyp 0.2)
+
+Autonoma handelsrutter. Bor i `routing` i [`src/engine/config.ts`](src/engine/config.ts).
+
+| Parameter | Värde | Roll |
+|---|---|---|
+| `activationFee` | 100 | Engångsavgift för att aktivera en rutt (infrastruktur) |
+| `deliveryVolume` | 40 | Max enheter per autonom leverans |
+| `sourceStockFraction` | 0.4 | Max andel av källlager en leverans får ta |
+| `marginThreshold` | 10 | Minsta förväntade netto för att skicka en leverans |
+| `globalMaxConcurrent` | 3 | Global gräns på samtidiga leveranser (knapp kapacitet) |
+
+### Skill-gap (M4.5b) — fyndet, i multiplar
+
+Gapets STORLEK är själva resultatet: det säger hur mycket skill-utrymme spelet har.
+
+| Jämförelse | Villkor | Snittgap (vinst) | Tolkning |
+|---|---|---|---|
+| Structure / Random | kapacitet 3, **2 rutter** av 12 | **2.21×** | strukturvalet är den STORA ratten |
+| Active / Passive | **kapacitet 1**, 3 rutter, chocker | **1.10×** | ingripande är ett smalt TAK; automationen är ett starkt GOLV |
+
+### Investeringsparametrar (0.3 "Investeraren")
+
+Produktionsbyggnader. Bor i `investment` i [`src/engine/config.ts`](src/engine/config.ts).
+`globalMaxConcurrent`: sänktes 3→2 i 0.3 §0 (bygg-vs-rutt-val) men **återställd 2→3 i M7
+(peg-fixen)** — se M7-sektionen nedan.
+
+| Parameter | Värde | Roll |
+|---|---|---|
+| `costs` (nivå 1/2/3) | grain/timber 800/2k/5k · beer 1.2k/3k/7.5k · tools 1.5k/4k/10k | Brant kapitalkurva; dyrare varor kostar mer |
+| `buildTime` | 20 | Tickar innan byggnad ger effekt (kapital bundet innan avkastning) |
+| `effectPerLevel` | grain 12 · timber 12 · beer 3 · tools 2 | Produktionsbonus/tick/nivå (≈ halva stadens basvärde) |
+| `foreignFactor` | 0.5 | Halv effekt om varan ej är native (komparativa fördelar) |
+| `dividendShare` | **0.5** | Andel av **absorberat** värde som utdelas löpande |
+
+**Utdelningsmodellen (nyckelbeslutet mot penningmaskin):**
+utdelning = `dividendShare × pris × (min(efterfrågan, lager) / lager) × enheter`.
+Den ABSORBERADE andelen är avgörande: en mättad marknad (stort lager ≫ efterfrågan)
+absorberar nästan inget → överskottet förmultnar osålt → utdelning ≈ 0. En knapp marknad
+(lågt lager, högt pris) absorberar allt → full utdelning. Ingen evig ränta uppstår
+automatiskt — `test:no-money-printer` faller ut ur mekaniken, inte ur en specialregel.
+Byggnader bokförs som REALA tillgångar (anskaffningsvärde) i harness-netWorth; kapitalet
+är bundet, inte förlorat, och avkastningen (utdelning + billigare egna inköp) är ren uppsida.
+
+### Investerings-alfa (0.3) — fyndet, i multiplar
+
+| Jämförelse | Villkor | Snittgap (vinst) | Tolkning |
+|---|---|---|---|
+| Investor / RouteOnly | 2 rutter, 3000 tick, seeds 1/2/7 | **1.55×** | investering är en STOR, robust ratt ovanpå rutt-golvet |
+
+> ⚠️ **OMPRÖVAD I M7 (se nedan):** i den öppna interdependensekonomin är detta gap
+> INVERTERAT (~0.26×) — handeln dominerar. `test:investor` testar nu det, inte alfa.
+
+**Tuning-passet (dividendShare 0.3 → 0.5):** vid 0.3 var alfan bara 1.04× — knappa
+byggnader självmättade sin lilla lokala efterfrågan och utdelningen dog innan kapitalet
+hämtades hem. Vid 0.5 håller de välsizeade byggnaderna (öl/verktyg ≈ stadens efterfrågan)
+en uthållig utdelning → alfa 1.55× (över idealet 1.5×+). `test:no-money-printer` tål höjningen
+med marginal: mättad spannmål i A ger utdelning ~520 < byggkostnad 800 → bygget svider
+(−279) men ruinerar inte. RouteOnly går fortfarande plus (~14.6k) — golvet håller.
+
+**Ratt-fynd (Samuels varning bekräftad):** med kapacitet 3 OCH 3 rutter är marknaden
+FÖR EFFEKTIV — 3 rutter suger upp nästan all extraherbar arbitrage oavsett vilka 3, och
+en tursam slumpdragning kan slå heuristiken (gap 1.23×, seed-beroende). Strukturskill
+uppstår när strukturinvesteringen är KNAPP relativt möjligheterna: 2 rutter av ~4–5 feta
+spreadar → robust 2.21× över seeds. Diversifiering (bästa rutt PER vara, inte tre på samma)
+krävs också — annars kannibaliserar de egna rutterna spreaden.
+
+## M7 — Interdependens + peg-fix (brygga 0.3 → 0.4)
+
+**Problemet (playtest):** priserna sjönk så lågt de kunde, handeln dog, städerna blev
+självförsörjande och byggnader betalade aldrig av sig. **Grundorsak:** varje stad var
+självförsörjande i ALLA varor (produktion ≥ efterfrågan) → ingen knapphet → inga
+spreadar → ingen handel. Byggnader adderade rent överskott som förmultnade.
+
+**Fix A — Interdependens:** hårt specialiserade produktionsprofiler (se tabell ovan).
+Varje stad har nu ≥2 permanenta underskott (inkl. en förädlad vara). Utan handel pegar
+bristvarorna i taket — det ÄR knapphetssignalen som håller rutterna lönsamma permanent.
+
+**Peg-fixen — `globalMaxConcurrent` 2→3 (återställd):** med 3 djupa underskott men bara
+2 samtidiga leveranser underbetjänades importörerna och pegade i det HÅRDA taket (4× bas)
+för evigt — en död prissignal. Att höja `deliveryVolume` hjälpte INTE (`sourceStockFraction`
+kapar leveransstorleken); bara samtidighets-slottar höjer flödet. 0.3 §0 förutsåg detta
+uttryckligen ("Om det gör spelet till kö-babysittande: notera i TUNING.md och återställ").
+Vid 3 slottar andas alla varor av det hårda taket (jämviktspeg 0 i steady state).
+
+**Investerings-alfan INVERTERAD (accepterad "grov balans"):** i den handelsrika
+knapphetsekonomin skördar rutterna en fet permanent spread (~231k/3000 tick). INGEN
+produktionsinvestering kan slå det — varje byggnad ADDERAR utbud som KOMPRIMERAR just den
+knapphet rutterna lever på. `Investor/RouteOnly` föll 1.55× → **~0.26×**. `InvestorBot`
+disciplinerades ("gaffel 1 light"): bygger bara native-varor, aldrig i marknader den själv
+importerar till, tak på 3 byggen — den självförstör alltså inte maniskt (12→3 byggen). Men
+alfan återkommer först i 0.4 när befolkningstillväxt/stadsgrundande gör produktion till en
+knapphet i sig. `test:investor` testar nu detta ärligt (handel dominerar), inte gammal alfa.
+
+**Payback (enskild L1-byggnad, levande marknad):** en byggnad i en äkta BRISTVARA betalar
+av sig snabbt — **A/verktyg 163 dagar, C/öl 268 dagar** (< 300-riktmärket ✓). En byggnad i
+en överskottsvara gör det inte (A/spannmål 917 d) — helt korrekt: bygg där knappheten finns.
+
+**Nya/omramade test (alla gröna, 58 st):** `test:trade-persists` (NYTT — handeln dör aldrig
+över 6000 tick, kassan växer i varje block), `test:stability` (mäts nu i ÖPPNA ekonomin;
+peg i jämvikt, CV<0.25), `test:shock` (chockar A/spannmål — självförsörjande, återhämtar),
+`test:convergence` (spannmål komprimerar minst, snitt ≥25%), `test:investment-effect`
+(utdelning via `getLastDividends`), `inventory`-förädling (bryggeriet i aktivt läge).
+
+**Fix B — Reach-exportsänka (BYGGD, MÄTT, FÖRKASTAD):** idén var att sälja en byggnads
+överskott (units den lokala marknaden inte absorberar) externt till "Reach" för ~60 % av
+prisgolvet (≈ 0.15 × bas/enhet) som ett intäktsgolv för ägaren. Mätning avslöjade en
+**strukturell oförenlighet: export per enhet motsäger direkt `no-money-printer`.** Att betala
+per överskottsenhet ÄR ju inkomst på överproduktion — och volymen gör den fet: `InvestorBot`
+gick ~58k → **384k** (varav 326k ren export) och SLOG ren handel (231k), dvs botarna började
+bygga rakt mot exportsänkan. En mättad spannmålsbyggnad (som ska svida) tjänade +34,7k.
+Matematiskt: för att en mättad byggnad ska gå back måste rabatten ner till ~1,3 % av golvet —
+då är golvet dekorativt. **Lärdom: man kan inte ha både ett meningsfullt ägarinkomst-golv OCH
+"mättad byggnad förlorar pengar" — de är samma tal med olika tecken.** All kod (config/typ/
+engine/telemetri/test) revertad; ekonomin är åter i det rena M7-läget (58 gröna). Ett
+överskotts-avlopp hör hemma i 0.4, där kartor/efterfrågedynamik gör "överskott" meningsfullt.
+
+## 0.4 "Grundaren" — fri stadsplacering på genererad karta
+
+**Designpåståendet gjort mätbart: "var du bygger avgör."** Geografin (inte tuning) är nu
+skill-källan. Ingen balansambition utöver "fungerar grovt" — parametrarna är runda tal.
+
+### Kartparametrar (`createMapConfig`)
+
+| Parameter | Värde | Not |
+|---|---|---|
+| `map.width × height` | 40 × 30 | 1 200 rutor |
+| `waterFraction` | 0.12 | vatten = barriär |
+| `forestFraction` | 0.22 | → timmer-noder |
+| `mountainFraction` | 0.18 | → malm-noder (⛏ → **verktyg**) |
+| `resourceDensity` | 0.5 | sannolikhet för nod på kompatibel ruta |
+| Nod-yield | grain 6 · timber 4 · ore→tools 3 | fasta (tune ej) |
+
+### Grundningsregler (`founding`)
+
+| Parameter | Värde | Not |
+|---|---|---|
+| `cost` | 5 000 | första staden gratis-placerad, kostar ändå cost |
+| `rangeRadius` R | 14 | nästa stad inom R från en egen stad |
+| `exclusionRadius` E | 5 | ingen stad närmare E än någon befintlig |
+| `harvestRadius` H | 4 | noder inom H bildar produktionsprofilen |
+| `startPopulation` | 80 | ingen tillväxt i 0.4 |
+| `refineryCapacity` | 3 | grain→beer i varje grundad stad (öl blir knapphet där spannmål saknas) |
+| `MAP_START_CASH` (UI) | 60 000 | räcker till ~3 städer + rutter + byggkapital |
+
+### test:geography-matters (H1v4 — KÄRNAN, bevisad)
+
+FounderBot (poängsätter omland + komplementaritet, 0.3-principen "räkna in egen påverkan")
+mot RandomFounderBot (blint giltiga lägen). Samma budget/seed, **identisk ruttlogik efter
+grundandet** — enda skillnaden är PLATSVALET. START 100k, 3 000 tick, 3 städer + 3 rutter:
+
+| kartseed | FounderBot | RandomFounderBot | ratio |
+|---|--:|--:|--:|
+| 1 | 204 785 | 74 916 | 2.7× |
+| 2 | 489 193 | **−15 300** | 32× |
+| 3 | 894 936 | 472 873 | 1.9× |
+| 7 | 632 784 | **−34 477** | 18× |
+| 42 | 631 851 | 117 377 | 5.4× |
+
+**Founder vinner 5/5.** Random går back (negativt) på seed 2 och 7 — dåligt läge KOSTAR.
+test:no-island: en ensam stad (1 stad, inga rutter) går ≤0 medan nätverksgrundaren blomstrar.
+
+### Market-separation (förberedande refaktor, §8 v0.2)
+
+`MarketState` (lager/priser/brist) separerat från `CityState`; staden pekar via `marketId`
+(1:1 tills submarknader införs, `submarketWeight` reserverad = 0.5). Prissättning + decay
+körs nu per MARKNAD. **Ingen beteendeändring** — hela sviten grön (GreedyBot-regressionen
+orörd). Städerna exponerar fortfarande `inventory/prices/shortage` (marknadsbackade) för
+bakåtkompatibilitet; `GameState.markets` ny array.
+
+### UI — kartvy (ny vy vid sidan av classic)
+
+Canvas-renderad tile-grid (terräng + resursnoder), "Grunda stad"-läge med hover-förhandsvisning
+av omland (H-ring), ensamrätt (E-ring per stad) och produktionsprofil ("🌾18 🪵4 🔨0") INNAN
+köp. Grundade städer får dynamiska rutter (alla par) + byggpaneler; dopamin-lagret (+$-floats,
+toasts, tickande nettoförmögenhet) och dev-telemetri följer med. Vy-växlare i headern.
+
+### Ändringslogg
+- **0.4a:** map.ts (deterministisk generering + `profileFromHinterland`), `foundCity`-action,
+  FounderBot/RandomFounderBot, 20 nya tester (mapgen 5 + founding 7 + geography 8). Svit 58→78.
+- **0.4b:** Market-separation (MarketState/marketId). Ingen beteendeändring, svit 78/78 grön.
+- **0.4c:** Kartvy-UI (mapGame.ts/mapView.ts) + vy-växlare.
+
+
+### Baspriser & konsumtion
+
+| Vara | basePrice | konsum./capita |
+|---|---|---|
+| Spannmål | 10 | 0.10 |
+| Timmer | 15 | 0.10 |
+| Öl | 30 | 0.05 |
+| Verktyg | 50 | 0.03 |
+
+### Produktion per stad (per tick, före brus)
+
+**M7 (interdependens) — nuvarande profiler.** Städerna är nu medvetet ömsesidigt
+beroende: varje stad exporterar sin specialitet och har rejält underskott på ≥2 varor
+(inkl. en förädlad). Se rubriken i [`src/engine/config.ts`](src/engine/config.ts).
+
+| Stad | grain | beer | tools | timber | Förädling | Underskott (import) |
+|---|---|---|---|---|---|---|
+| A (spannmål) | 20 | 8 | 2 | 8 | — | timmer, verktyg |
+| B (bryggeri) | 8 | 5 | 4 | 6 | grain→beer, 2:1, kap 2 | spannmål, timmer |
+| C (skog/smedja) | 4 | 2 | 1 | 24 | timber→tools, 3:1, kap 3 | spannmål, öl |
+
+Efterfrågan/tick (pop×konsumtion): A grain10 timber10 beer5 tools3 · B grain8 timber8
+beer4 tools2.4 · C grain6 timber6 beer3 tools1.8. Handelsgraf: grain A→B,A→C · timmer
+C→A,C→B · verktyg C→A · öl B→C.
+
+_Historik (pre-M7, självförsörjande — dödsspiralen):_ A 27/7/4/13 · B 21/3/3/11 (kap 5)
+· C 8/4/1/25. Varje stad var självförsörjande i allt → ingen knapphet → handeln dog,
+priser sjönk till golvet, byggnader betalade aldrig av sig. M7 fixade grundorsaken.
+
+## Jämviktspriser (test:stability, öppen ekonomi, 5000 tickar, seed 1)
+
+Mäts numera i den ÖPPNA ekonomin (3 leder aktiva) — se M7. Kvarvarande spread (max−min
+över städer) i routad jämvikt: spannmål ~28, timmer ~38, öl ~57, verktyg ~103. Den
+djupaste bristen (spannmål) komprimerar minst; inga hårda tak-pegs i steady state.
+
+## Öppna risker / att testa (BA-noteringar)
+
+- **[PIVOT 0.2] Multipel-jakten och forecast-edge-spåret AVSLUTADE (ej misslyckande).**
+  Designbeslut D (2026-07-02, se prototyp-0.2-pivot-rutter): människan är strukturbyggare/
+  investerare, inte varufraktare. Strukturella spreadar är därför en FEATURE, inte en bug.
+  Därmed: (a) jakten på att strama frakt/spread tills bot-multipeln blir 2–4× avbruten
+  — bot-multiplar är stresstest, inte spelupplevelse. (b) ForecastBot/timing-skill
+  nedprioriterat; `seasonality` behålls i koden (default AV) för framtida världspuls/events,
+  inte som skill-mekanik. (c) `test:arbitrage` behålls som frakt-/påverkans-regressionstest
+  (GreedyBot ~78 700 är nu en REGRESSIONSSIFFRA, inte ett balansmål).
+
+- **[FLAGGA] Spread-storleken är otestad mot frakt.** Flera varor har ~5× spread
+  (t.ex. verktyg C 21 → B 106). Utan fraktkostnad i modellen ännu är detta oklart:
+  om GreedyBot (M4) tjänar pengar "med förbundna ögon" är det gratispengar, inte skill.
+  **Åtgärd i M4/M6:** inför fraktkostnad + frakttid och verifiera att spreaden nätt och
+  jämnt överstiger frakt — annars sänk spread (produktion/decay/buffer) tills marginalen
+  kräver att spelaren faktiskt läser marknaden. Sänk INTE spread förrän frakt finns.
+
+- **[DELVIS LÖST / NY FLAGGA] Frakt införd, H1 verifierad — men marginalerna är lösa.**
+  M4: frakt (fast 30 + 0.3/enhet + 5 tickars restid) + marknadspåverkan (coeff 0.5) finns nu.
+  test:arbitrage (2000 tickar, start 1000): **GreedyBot netWorth ~78 700, RandomBot ~8**
+  (RandomBot blöder sig konkurs på ~1000 slumpresor). H1 håller över seeds 1/2/7/99 —
+  det är **inte** gratispengar (ren slump förlorar), skill krävs.
+  MEN GreedyBot ~78× startkapital = frakten är fortfarande liten mot spreaden.
+  **Åtgärd i M6:** höj frakt och/eller strama spread så marginalen tvingar fram
+  prisförutsägelse vid framkomst (skill-tak) — nu krävs knappt någon precision. Utan brus står marknaden blickstilla
+  (CV ≈ 0) → inga trender att läsa → "läsa marknaden" blir meningslöst. Med `productionNoise`
+  0.10 ligger CV ≈ 0.008–0.03; vid 0.15 ungefär dubbelt (0.017–0.045) och fortfarande
+  stabilt (maxPeg = 0). **Kandidat för H3:** höj default till 0.15 när UI finns (M5) och
+  människan kan bedöma om marknaden "andas" lagom. Verifierat av `breathe`-testet.
+
+- **[VERIFIERAT] Brist & tak-logik fungerar.** test:shock bevisar att en hård chock
+  (C spannmålsproduktion → 0) tömmer lagret, ger `shortage > 0` och driver priset upp
+  mot taket (base×4), samt att marknaden återhämtar sig efteråt. En marknad som kan svälta.
+
+## Ändringslogg
+
+- **M2:** Införde prismodell (§4), decay-sänka 0.05, marginalgrindad förädling.
+  Omtunade produktion/konsumtion från M1 så en handelslös ekonomi håller sig från tak/golv.
+- **M3:** Scenario-runner + telemetri. Produktionsskala-primitiv för chocker.
+  test:shock + breathe-test tillagda. Inga parameterändringar mot M2.
+- **M4:** Frakt (fixedFee 30, perUnitFee 0.3, travelTime 5) + marknadspåverkan (coeff 0.5).
+  Botar (RandomBot/GreedyBot) + test:arbitrage. H1 verifierad. Inga prisparameterändringar.
+- **M4.5a (pivot 0.2):** Autonoma handelsrutter. Ny `Route`-abstraktion OVANPÅ befintlig
+  frakt/påverkan (ingen ny transportkod): `activateRoute`-action + autonoma handlare i
+  kärnan (dispatch i tickens början, försäljning vid framkomst i slutet). Determinism
+  bevarad — rutter konsumerar ingen RNG, prioritetsordning är oberoende av spelarval
+  (GreedyBot-regressionen oförändrad: 78 691). test:convergence tillagt.
+  **Konvergensresultat (seed 1, 3 000 tickar, spread = medel max−min över städer):**
+  grain 12.7→3.2 (−75%), timber 21.6→5.4 (−75%), beer 28.0→11.4 (−59%),
+  tools 83.2→21.4 (−74%). Spread pressas signifikant men INTE till noll — självreglering
+  bevisad, frakt + tröskel + tröghet lämnar residual. Inga prisparameterändringar.
+- **M4.5b (pivot 0.2):** Ingripande-actions (`pauseRoute`/`resumeRoute`/`prioritizeRoute`/
+  `forceDelivery`) + fyra rutt-ägande botar (Structure/RandomRoute/Passive/Active) +
+  test:structure och test:intervention. Botarna observerar marknaden under uppvärmning
+  (300 tickar), aktiverar rutter och är sedan passiva eller ingriper. **ActiveBot fuskar
+  INTE med framtidskunskap:** den läser aldrig chock-schemat, bara observerbar state
+  (priser/lager/brist). En chock syns som en marginalspik → prioriteringen fångar den.
+  H1v2 bevisad: strukturskill 2.21× (Structure>Random), ingripande-alfa 1.10×
+  (Active>Passive) med PassiveBot som stabilt golv (+55k). Determinism bevarad
+  (GreedyBot-regressionen oförändrad: 78 691). Inga prisparameterändringar.
+  **Tuning:** structure-testet använder 2 rutter (knappt kapital), intervention-testet
+  kapacitet 1 (knapp kapacitet gör prioritering meningsfull). Se "Skill-gap" ovan.

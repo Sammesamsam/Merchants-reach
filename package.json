@@ -1,0 +1,37 @@
+{
+  "name": "merchants-reach-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Merchant's Reach — Prototyp 0.1 'Marknaden'. Headless simuleringskärna + UI för att testa prissättningsmekaniken.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:stability": "vitest run stability",
+    "test:shock": "vitest run shock",
+    "test:arbitrage": "vitest run arbitrage",
+    "test:convergence": "vitest run convergence",
+    "test:structure": "vitest run structure",
+    "test:intervention": "vitest run intervention",
+    "test:playerimpact": "vitest run playerimpact",
+    "test:investment-effect": "vitest run investment",
+    "test:investor": "vitest run investor",
+    "test:no-money-printer": "vitest run noMoneyPrinter",
+    "test:trade-persists": "vitest run tradePersists",
+    "test:mapgen": "vitest run mapgen",
+    "test:founding-rules": "vitest run founding",
+    "test:geography-matters": "vitest run geography",
+    "test:no-island": "vitest run geography -t no-island",
+    "scenario": "tsx src/scenario/runner.ts",
+    "tune": "tsx src/bots/tune.ts",
+    "analyze": "tsx src/telemetry/analyze.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10",
+    "vitest": "^2.1.4"
+  }
+}

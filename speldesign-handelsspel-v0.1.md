@@ -1,0 +1,301 @@
+# Designdokument v0.1 — The Merchant's Reach (arbetsnamn)
+
+*Datum: 2026-07-02 · Status: Levande dokument, uppdateras löpande*
+
+---
+
+## 1. Vision
+
+Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsimperium i ett kungadöme under perioden 1400–1700. Spelaren grundar städer, utvinner och förädlar resurser, och konkurrerar med andra spelare (AI eller människor) genom handel, marknadsspel och ekonomisk krigföring — aldrig militärt våld. Teknologisk utveckling förlänger spelarens räckvidd steg för steg, från lokal byteshandel till interkontinental handel utanför kartans gränser.
+
+**Inspirationskällor och vad som lånas:**
+
+| Spel | Lånad mekanik |
+|---|---|
+| OpenTTD | Städer som konsumerar/producerar, logistik, långa sessioner |
+| Banished | Progressiv byggnadsutveckling (nedtonad — ej ryggrad) |
+| Europa Universalis 5 | Lokala marknader, räckviddsexpansion, automatiserbara system, trögrörliga priser |
+| Offworld Trading Company | Karta med resurser, claims/auktioner, uppköpsseger, ekonomisk krigföring |
+| Patrician 3 / Port Royale | Lagerbaserad prissättning, klassbaserad konsumtion |
+
+## 2. Kärnloop
+
+1. Grunda stad nära resurser
+2. Utvinn råvaror
+3. Förädla eller sälj
+4. Återinvestera i teknologi, byggnader och nya städer
+5. Räckvidden växer → större marknad, nya varor, nya konkurrenter
+6. Repeat — tills en spelare vinner
+
+## 3. Spelarens roll
+
+**Kärnsyssla (automatiseras aldrig):**
+- Läsa marknader, spekulera, agera på pristrender
+- Lägga bud i kronans auktioner (mark, resurser, städer, privilegier)
+- Besluta var nästa stad grundas och vilken teknologi som prioriteras
+
+**Automatiserbart (EU5-stil, valfritt):**
+- Stadsoptimering (produktion, byggnadsval)
+- Handelsrutter och logistik (karavaner/skepp sköter sig själva, handpillbart för marginaler)
+
+**Designprincip:** Automation får aldrig vara strikt bättre eller strikt sämre än manuell styrning — spelet ska alltid erbjuda ett "viktigare beslut" att flytta uppmärksamheten till.
+
+## 4. Tempo och format
+
+- **Långsam realtid** (OpenTTD/EU5-känsla), långa sessioner
+- Multiplayer med AI- och/eller mänskliga motståndare som spelar samtidigt
+
+## 5. Ram och konfliktmodell
+
+- Spelet utspelar sig inom ett **kungadöme** där kronans fred förbjuder våld mellan spelare
+- **Kronan som neutral aktör:** auktionerar ut mark, säljer privilegier och monopolcharter, beskattar, lägger beställningar
+- **Konflikt är ekonomisk:** budgivning om land och resurser, prisdumpning, uppköp, marknadsmanipulation
+- Land tas via **auktioner** — vill du ha någon annans mark får du bjuda över
+
+## 6. Progression
+
+- **Tidigt spel:** familjefirma, lokal handel, häst-och-vagn och enkla roddbåtar
+- **Mittspel:** handelskompani, regionala marknader, bättre skepp och vägar
+- **Sent spel:** kompani med andelar (historiskt förankrat — VOC grundades 1602), interkontinental handel utanför kartan
+- Milestones/teknologier låser upp nya varor, byggnader, transportmedel och räckvidd
+
+## 7. Vinstvillkor
+
+1. **Primärt: Uppköpsseger** — när kompanier med andelar existerar kan spelare köpa majoritet i konkurrenter (Offworld-mekaniken, tematiskt förankrad i tidsperioden)
+2. **Fallback: Rikast vid spelets slut** — tematiskt ramad, t.ex. "kronan utser Rikets Handelsfurste år 1700"
+3. **Möjlig krydda: Kronans gunst** — poäng för att uppfylla kungliga beställningar (ger sekundära mål för spelare som inte leder ekonomiskt)
+
+## 8. Marknad och prissättning
+
+### Marknadshierarki (huvudmarknader och submarknader)
+- **Huvudmarknader** är de enda prisnoderna. **Submarknader** (mindre städer) har inga egna priser — de fraktar automatiskt sitt överskott till sin huvudmarknad och hämtar det de behöver (intern logistik, ej handel)
+- **All handel sker mellan huvudmarknader** — även mellan spelarens egna. Submarknader handlar aldrig direkt med varandra eller med andra spelares städer
+- **Varje stad tillhör exakt en huvudmarknad** (spelarens egen). Marknader delas inte mellan spelare
+- **Ny huvudmarknad är ett spelarbeslut, inte en algoritm:** när riket växer köper spelaren marknadsrätt (charter/privilegium av kronan, jfr historiska stapelstäder) och utser vilken stad som blir ny huvudmarknad. Kräver förberedelse — basförsörjning bör finnas innan man kopplar om
+- **Designskäl:** få prisnoder = beräkningsbart och läsbart (N² undviks), arbitrage och ekonomisk krigföring koncentreras till marknad↔marknad-lederna, som blir naturliga strategiska mål
+- Huvudmarknader har extra attraktionskraft (handel dras dit) och växer snabbare
+
+- **Lokala marknader** (EU5-noder, inte en global börs) — priset på stål skiljer sig mellan städer, vilket skapar arbitrage och komparativa fördelar
+- **Lagerbaserad prissättning** (Patrician-modellen): pris = funktion av stadens lagernivå mot önskad nivå
+- **Pristak och prisgolv** (Victoria 3-stil) förhindrar dödsspiraler
+- **Trögrörliga priser:** priset rör sig gradvis mot ett target-pris när utbud/efterfrågan ändras. Belönar spelare som läser trender och agerar i förväg
+- **UI-krav:** target-pris eller trendindikator måste visas — trögheten ska kännas förutsägbar, inte seg
+- **Basproduktion/baskonsumtion:** städer producerar och konsumerar alltid en grundnivå baserat på befolkning, vilket stabiliserar marknaden
+- **Omvärlden som stabilisator och slutspel:** en långsam, svåråtkomlig extern källa/sänka med stabila priser och stora volymer. Tidigt spel: onåbar. Sent spel: nås via räckviddsteknologi — stabilisatorn och slutspelsmålet är samma system
+
+## 9. Varor
+
+**14 varor i 3 lager.**
+
+### Lager 1 — Råvaror (geografi avgör tillgång)
+| Vara | Roll |
+|---|---|
+| Spannmål | Basmat, alla städer konsumerar (medelklimat) |
+| Frukt | Funktionell motsvarighet till spannmål i varmt klimat |
+| Timmer | Bygg + input till skepp |
+| Järnmalm | Input till stål |
+| Ull | Input till kläder (kallare klimat) |
+| Fisk | Alternativ mat, kustfördel |
+| Salt | Konservering, få fyndigheter → naturligt monopolobjekt |
+
+### Lager 2 — Förädlat (kräver byggnader + teknologi)
+| Vara | Recept | Roll |
+|---|---|---|
+| Stål | Järnmalm + timmer/kol | Verktyg, skepp |
+| Kläder | Ull | Massexportvara |
+| Öl | Spannmål | Konsumtionssänka för spannmålsöverskott |
+| Skepp | Timmer + stål + kläder | **Ökar spelarens räckvidd** — vara och mekanik i ett |
+| Verktyg | Stål | Ökar produktivitet i städer som köper dem |
+
+### Lager 3 — Lyx/strategiskt (sent spel)
+| Vara | Roll |
+|---|---|
+| Kryddor | Finns endast utanför kartan → skälet att nå dit |
+| Silver | Near-money, få gruvor, kronan efterfrågar |
+| Vin/lyxvaror | Rika stadsbor efterfrågar, driver sent konsumtionsspel |
+
+**Designlogik:** Salt och silver = monopolkamp. Skepp och verktyg = varor som påverkar spelet, inte bara säljs. Kryddor = morot för räckviddsteknologi. Mat/öl = stabil bas.
+
+*Notera: exakt varulista justeras — spannmål/frukt visar principen "olika skin, samma funktion" för rättvis start i olika klimat.*
+
+## 10. Städer och befolkning
+
+- **Klassbaserad konsumtion** (Patrician-stil): fattiga efterfrågar mat och öl, rika efterfrågar kläder, vin och lyx
+- Städer **utvecklas när de blir rikare** — fler välbärgade invånare ändrar efterfrågeprofilen och ger städer en naturlig tillväxtresa
+- Byggnader ger förädlingskapacitet och uppgraderas via teknologi
+
+## 11. Transport och räckvidd
+
+- **Transportprogression konkretiserar räckvidden:** roddbåt → kogg → karavell (arbetsexempel). Spelaren ser sin räckvidd växa i hamnen
+- **Vattenvägar är överlägsna:** sjö- och flodtransport avsevärt billigare än landtransport (historiskt ~10x). Floder blir handelsmotorvägar, flodmynningar strategiska lägen
+- **Landtransport:** häst-och-vagn, dyr och kort räckvidd, begränsar tidig expansion
+- Skepp krävs för handel över hav och floder; bättre skepp = längre räckvidd och större volymer
+
+## 12. Kartan
+
+- **Hex-grid** — uniforma grannar, enkla radier (omland/ensamrätt/räckvidd som hexringar), naturliga flodkanter. Mekanik före estetik
+- **Flikig geografi:** bukter, halvöar, sund, öar och floder — av mekaniska skäl: vatten är billig transport (§11), så kustlinje och flodmynningar SKA vara guldlägen och flaskhalsar. Öar är kulisser tills sjöfart finns
+- **Genereringspipeline (Azgaar-inspirerad):** höjdkarta → vatten/floder → (senare: klimat) → resurser i kluster. Självförsörjande lägen ska vara sällsynta — geografin skapar interdependensen
+- **Storlek som formel, inte konstant:** yta skalar med spelarantal; generatorn ska garantera N dugliga startlägen per spelare (mätt med FounderBot-scoring). Pacing-hierarki: räckvidden styr NÄR spelare möts, kartan bara OM — tuna aldrig båda samtidigt
+- **Rättvis process i stället för balanserad karta:** (1) hela kartan synlig före start, (2) startval via turordning/snake draft eller budgivning — bästa läget kostar mer startkapital, obalans prissätts bort av spelarna, (3) sanity-golv: kartan regenereras om för få dugliga lägen finns eller topp-lägena skiljer för mycket
+- **Startskydd mot griefing:** större ensamrätts-radie vid första staden (startExclusionRadius > cityExclusionRadius) — aggressiv grannstart möjlig, sabotage-start omöjlig
+
+*(Tidigare beslut behålls: klimatdiversitet med funktionellt likvärdiga basvaror per klimat — spannmål/frukt — införs när klimatlagret byggs.)*
+
+## 13. Stadsgrundande och stadsstyrning
+
+### Grundande
+- **Fri placering:** städer grundas var som helst på kartan, mot kostnad i pengar och/eller resurser
+- **Krav:** inom spelarens räckvidd + tillräckligt avstånd till existerande städer
+- **Ensamrätts-radie:** varje stad skapar en zon där andra spelare inte kan grunda städer. Radien skalar svagt med stadens storlek/räckvidd. Egen radie kan skilja sig från radien mot andra spelare
+- **Köpbar mark:** spelare kan lägga bud på andras landområden och städer — ägaren accepterar eller avböjer
+- **Spelstart:** första staden placeras fritt. Kartinformation om resurser finns tillgänglig → avvägning mellan att välja snabbt (första tjing) och att leta optimalt läge
+
+### Tillväxt och migration
+- Städer börjar som byar och växer via naturlig befolkningstillväxt och inflyttning (rikedom och strategiskt läge attraherar)
+- **Trögrörlig migration:** befolkning flyttar mellan städer vid t.ex. matbrist, men långsamt — press utan insta-död. Öppnar för ekonomisk krigföring (svält ut en konkurrents stad via marknaden)
+- Större befolkning = starkare ekonomi men högre krav (mer mat, fler varor)
+
+### Styrning: spelaren som investerare, inte borgmästare
+- **Städer är autonoma:** staden bygger själv utifrån lokala priser (dyr öl → någon bygger bryggeri)
+- **Spelaren styr via investeringar och privilegier:** finansiera byggnader (och äga andel i dem), ge marknadsprivilegier, subventionera invandring
+- Löser automationsparadoxen: handpåläggning accelererar, ersätter inte
+
+## 14. Vägar
+
+- **Hybridmodell:** stigar uppstår organiskt där handel flödar (visuell feedback på var ekonomin lever)
+- **Uppgraderingar är ägda investeringar:** grusväg → stenväg → landsväg. Kostar pengar, ger räckvidd och kapacitet
+- **Strategiskt byggande:** spelare kan även bygga helt nya vägar proaktivt där ingen handel ännu finns ("bygg vägen, så kommer handeln")
+- **Tull:** ägda vägar kan beskatta andra spelares transporter — passiv inkomst och territoriell kontroll utan våld
+- Vägar ger räckvidd, men mindre än vattenvägar
+- Infrastruktur fungerar som pengarsänka i sent spel
+
+## 15. Ekonomisk krigföring och diplomati
+
+### Verktygslåda
+- **Strategiskt landägande:** köp flaskhalsar (vägar, mynningar) och beskatta — motvikt: alternativa rutter finns alltid, bara dyrare
+- **Prisdumpning:** sälj under kostnad tills konkurrentens produktion blöder
+- **Corner the market:** köp upp utbudet av knappa varor (salt, silver), sälj till ockerpris
+- **Auktionskrig:** bjud upp mark för att dränera motståndarens kassa — med risk att bli sittande med den
+- **Kronan som vapen:** lobba/muta för privilegier (exklusiva säljrätter, tullar mot konkurrenter). Dyrt, tidsbegränsat, kan snos av högstbjudande
+- **Sno kronans beställningar:** underbjud konkurrenter på kungliga kontrakt
+- **Lånemarknad:** låna ut till pressade konkurrenter, säg upp vid sämsta tillfälle
+- **Andelskrig:** kursmanipulation och fientliga uppköp (sent spel, via kompanimekaniken)
+- **Ej med:** spioner/sabotage av byggnader — dold-informationssystem utanför marknadslogiken
+
+### Transparens och bulvaner
+- **Default: full transparens** — alla ser vem som handlar och manipulerar
+- **Anonymitet som köpt tjänst:** handla via gildens mäklare/bulvaner mot avgift → "okänd köpare"
+- **Avslöjande:** motståndare kan betala gilden för att gräva fram vem som ligger bakom
+- **Balansknapp:** kostnad för bulvan vs kostnad för avslöjande styr hur mycket intriger som lönar sig
+
+### Rykte
+- Avslöjade svek och brutna avtal kostar rykte hos kronan och gilden
+- Lågt rykte = dyrare privilegier, sämre auktions- och avtalsvillkor
+
+### Handelsavtal och allianser
+- **Mekaniska kontrakt** med bindande villkor: tullsänkningar/tullfrihet i valda vägar/städer/marknader, leveranser av varor, betalningar
+- **Brytbara men kostsamma:** avtalsbrott skadar rykte — intressen ändras, förräderi är möjligt men har ett pris
+- **Kombination med bulvaner:** samarbeta öppet via avtal, underminera i smyg via mellanhänder — tills du åker fast
+
+## 16. Kronan och gilden
+
+### Kronan — spelets enda NPC-aktör
+- **Roll:** regelsättare och storkund. Girig, inte lojal — säljer till högstbjudande varje gång
+- **Auktioner:** mark, monopolcharter, tidsbegränsade privilegier. Regelbundna intervall + händelsestyrda ("kronan behöver pengar")
+- **Beställningar:** kungliga kontrakt (t.ex. 500 stål till fästningsbygge) med deadline — bästa bud vinner. Ger sekundära mål och styr efterfrågan
+- **Skatt:** procentuell, förhandlingsbar via rykte/privilegier
+- **Kronans gunst** som valuta: tjänas via kontrakt, spenderas på privilegier
+- **Anti-snöbollning:** privilegier är tidsbegränsade och auktioneras om — den rike kan inte köpa permanent övertag
+
+### Gilden — infrastruktur, inte aktör
+- **Gildhus är byggnader i städer.** Husets nivå avgör vilka tjänster som finns: marknadsplats → mäklare/bulvaner → kontraktsregister → lånekontor
+- **Autonom tillväxt:** gildhuset uppgraderas av sig självt i takt med stadens rikedom och handelsvolym — spelare kan inte köpa/sponsra uppgraderingar (gilden hålls okorrumperbar). Avancerade tjänster finns därmed bara där ekonomin är het
+- Regionala gilden uppstår organiskt ur geografin (gildhus per stad), ingen separat gild-AI
+- **Tjänster:** courtage på handel (pengarsänka), bulvantjänster, avslöjandegrävningar, kontraktsregistrering, lån
+- **Avtal görs mellan spelare** — gilden registrerar och verkställer påföljder mekaniskt, den "dömer" inte med egen vilja
+
+### Rykte — regionalt och resande
+- Rykte lagras **per gildhus/region**, inte globalt
+- Svek i en region påverkar först lokalt — men **ryktet reser med handelsvägarna** och sprids i takt med att världen kopplas samman
+- Lågt rykte = högre courtage, ingen tillgång till bulvaner, sämre lånevillkor, sämre avtalsvillkor
+- Sent spel: världen är sammankopplad → ingenstans att gömma sig
+
+## 17. Teknologi
+
+- **Grenat, klassiskt träd** med tre grenar som speglar spelets system:
+  - *Transport & räckvidd* — skepp, vägar, navigation, kartografi
+  - *Produktion* — förädlingskedjor, verktyg, byggnadsuppgraderingar
+  - *Handel & finans* — kontraktsformer, lån, bulvantekniker, kompaniformen (låser upp andelar/uppköp)
+- **Bas-rate från byggnader:** bibliotek och skolor i städer ökar forskningstakten
+- **Aktivitetsdriven bonus:** praktik driver kunskap — mycket sjöhandel boostar transportgrenen, mycket förädling boostar produktionsgrenen, mycket avtal/finansaktivitet boostar handelsgrenen
+- **Diffusion via handelskontakt** (EU-stil): teknologi sprids billigare till den som handlar med en teknologiledare — inbyggd rubber banding
+- **Designtema:** rykte, teknologi och omvärldskontakt reser alla längs handelsvägarna
+
+## 18. Kompani- och andelsmekaniken
+
+### Familj vs kompani
+- **Spelaren är familjen** — oköpbar, äger alltid sitt säte (huvudstad + kärnland)
+- **Privat läge (spelstart):** en plånbok, familjen är firman, alla inkomster är dina. Ingen utdelningslogik
+- **Kompanibildning är ett val, inte en milestone:** låses upp via teknologi (handelsgrenen). Tillgångar flyttas in i kompaniet, andelar kan säljas
+- **Dilemmat:** privat = trygg men kapitalbegränsad · publik = raketbränsle (andras pengar) men köpbar
+
+### Kapital och likviditet
+- **Gilden som market maker:** vid börsintroduktion köper marknaden (gilden/passiva investerare) andelarna till värderingspris → säljaren får alltid sitt kapital. Spelare köper sedan från detta free float
+- **Värdering:** tillgångar i landet + inkomstström + innehav i andra kompanier, påverkad av utdelningsnivå
+
+### Två plånböcker (endast publika)
+- **Kompanikassan:** handelsinkomster, bygger städer/skepp/vägar — kan INTE köpa andelar i andra
+- **Familjens privata kassa:** fylls via utdelning — enda vägen till uppköpsmakt
+- **Utdelningspolicy som slider:** X % av vinsten delas ut. Hög utdelning = privat makt + högre kurs, men läcker till minoritetsägare. Låg utdelning = snabb expansion men låg kurs = billig att köpa in sig i. Girighet = sårbarhet
+
+### Uppköp
+- **Uppköpt = förlorat** (Offworld-modellen): tillgångarna integreras i köparens imperium, spelaren är ute
+- **Uppköp ska vara svårt före slutspelet:** litet free float tidigt + enorma kapitalkrav gör elimination till crescendo, inte tidig sortering
+- **Skyddsräcke:** endast kompanier kan ta majoritet i kompanier — privata familjer kan äga minoritetsposter (utdelningsinkomst, insyn, förhandlingskort) men aldrig sluka någon. Vill du bli rovdjur måste du själv bli köpbar
+
+### Möjlig incitamentspak (vid behov)
+- **Kompanicharter för oceanhandel:** handel utanför kartan kan kräva charter från kronan (historiskt: VOC). Aktiveras om incitamentet att gå publik visar sig för svagt i speltest
+
+## 19. Omvärldshandel (slutspelet)
+
+### Struktur
+- **Fjärrhamnar i kartkanten** — fasta destinationer utanför kartan (nås med tillräcklig räckvidd + skepp). Varje hamn har egen handelsprofil (köper vissa varor dyrt, säljer t.ex. kryddor)
+- Eventuellt krav: kompanicharter från kronan (se §18)
+
+### Export — huvudfunktionen
+- **Stabila men mättningsbara priser:** fasta baspriser som långsamt sjunker vid överdumpning — omvärlden får aldrig bli bättre än intern handel, bara ett komplement
+- **Konkurrens via kapacitet:** ingen äger en fjärrhamn; charter + konvojplatser begränsar volym → spelare tävlar om andelar av flödet. Först på plats = feta marginaler tills andra kommer ikapp
+
+### Import — dum och dyr nödventil
+- Fjärrhamnar säljer basvaror till **fast pris = internt pristak + rejäl premie** (~+50 %) plus frakttid
+- **Funktion: tak på monopolpriser** — corner-the-market förblir lönsamt (det SKA svida) men kan aldrig kväva en spelare helt. Premien är balansknappen
+- Kryddor omvänt: fast inköpspris i fjärrhamnen, fraktas hem och säljs på interna marknaden
+
+### Risk
+- Långa rutter kan drabbas av storm/pirater (utanför kungadömets fred)
+- **Försäkring via gilden** — ännu en gildtjänst och pengarsänka
+
+### Hjälplinor för eftersläntrare (redan i designen)
+- Exportsänkan garanterar efterfrågan · tech-diffusion via handel · kronans beställningar · gildens lån
+
+## 20. Matchparametrar och events
+
+- **Matchlängd:** 5–15 timmar, sparbara sessioner (spelas över flera kvällar, EU-stil)
+- **Antal spelare:** designmål 4–6 (färre = tomt på intriger, fler = kaos på karta och marknader)
+- **Events:** ja, milda men marknadspåverkande — pest, missväxt m.m. skakar om priser och skapar comeback-fönster
+- **Omvärldsevents:** händelser utanför kartan ("krig i Levanten") höjer/sänker fjärrhamnarnas priser → export/import går i vågor, slutspelet får puls
+
+## 21. Namn
+
+- **Arbetsnamn: The Merchant's Reach** — fångar handel + räckviddsmekaniken. Känd svaghet: samhällsbygge/infrastruktur-dimensionen syns inte i titeln
+- **Shortlist för omprövning:** Charter · Charter & Crown · Merchant's Charter · Mercantile Dynasty · Ledger & Legacy · Factori
+- Titeltest: mät vilken folk *minns* dagen efter
+
+## 22. Öppna frågor
+
+*Inga större öppna frågor — alla kärnsystem designade. Nästa steg: prototyp/speltest av delsystem (prissättning först?).*
+
+---
+
+*Beslutslogg: Alla beslut ovan fattade i designdiskussion 2026-07-02.*

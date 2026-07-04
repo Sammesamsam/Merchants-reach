@@ -12,7 +12,7 @@ import { Engine } from "../engine/engine";
 import { createMapConfig } from "../engine/config";
 import { GOODS } from "../engine/types";
 import type { Good, GameState, RouteState, BuildingState, GoodMap } from "../engine/types";
-import { generateMap, profileFromHinterland, tileDistance, RESOURCE_YIELD } from "../engine/map";
+import { profileFromHinterland, hexDistance, RESOURCE_YIELD } from "../engine/map";
 import type { GameMap } from "../engine/map";
 import { BuildingLedger } from "../telemetry/buildingLedger";
 import type { BuildingStat, LedgerEvent } from "../telemetry/buildingLedger";
@@ -71,8 +71,8 @@ export class MapController {
       { id: PLAYER_ID, startCash: MAP_START_CASH, startCity: "" },
       { id: RIVAL_ID, startCash: MAP_START_CASH, startCity: "" },
     ];
-    this.map = generateMap(this.config.seed, this.config.map!);
     this.engine = new Engine(this.config);
+    this.map = this.engine.getMap()!;
     this.ledger = new BuildingLedger(this.config, PLAYER_ID);
     this.rivalBot = new RivalBot();
     this.rivalCtx = buildBotContext(this.config, RIVAL_ID);
@@ -257,7 +257,7 @@ export class MapController {
       if (!c.pos) continue;
       const isRivalCapital = c.owner !== PLAYER_ID && c.owner !== undefined && c.isCapital === true;
       const eff = isRivalCapital ? startExcl : f.exclusionRadius;
-      if (tileDistance(x, y, c.pos.x, c.pos.y) < eff) {
+      if (hexDistance(x, y, c.pos.x, c.pos.y) < eff) {
         tooClose = true;
         break;
       }
@@ -268,7 +268,7 @@ export class MapController {
       return base;
     }
     if (own.length > 0) {
-      const inReach = own.some((c) => c.pos && tileDistance(x, y, c.pos.x, c.pos.y) <= f.rangeRadius);
+      const inReach = own.some((c) => c.pos && hexDistance(x, y, c.pos.x, c.pos.y) <= f.rangeRadius);
       base.outOfRange = !inReach;
       if (!inReach) {
         base.reason = "Utom räckvidd från dina städer";
@@ -311,6 +311,11 @@ export class MapController {
     return this.playerRoutes(state).find(
       (r) => (r.from === a && r.to === b) || (r.from === b && r.to === a),
     );
+  }
+
+  /** Är leden mellan två städer en vattenled (billig transport, 0.6)? För UI-distinktion. */
+  isWaterRoute(fromId: string, toId: string): boolean {
+    return this.engine.isWaterRoute(fromId, toId);
   }
 
   activateRoute(from: string, to: string, good?: Good): void {

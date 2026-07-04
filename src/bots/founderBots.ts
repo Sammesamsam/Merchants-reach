@@ -1,7 +1,7 @@
 import { GOODS } from "../engine/types";
 import type { GameState } from "../engine/types";
 import { Rng } from "../engine/rng";
-import { profileFromHinterland, tileDistance } from "../engine/map";
+import { profileFromHinterland, hexDistance, hasWaterAccess } from "../engine/map";
 import type { Bot, BotContext, BotDecision } from "./types";
 import { RouteOnlyBot } from "./routeBots";
 
@@ -80,7 +80,7 @@ abstract class FounderBotBase implements Bot {
       // Klassiska (owner===undefined) städer räknas som egna (enspelar-bakåtkompat).
       const mine = c.owner === undefined || c.owner === ctx.myId;
       const effExcl = !mine && c.isCapital ? startExcl : F.exclusionRadius;
-      const d = tileDistance(x, y, c.pos.x, c.pos.y);
+      const d = hexDistance(x, y, c.pos.x, c.pos.y);
       if (d < effExcl) return false; // för nära någon stad (startskydd/ensamrätt)
       if (mine) {
         own++;
@@ -108,6 +108,10 @@ export class FounderBot extends FounderBotBase {
     const map = ctx.map!;
     const H = ctx.founding!.harvestRadius;
     const base = ctx.priceModel.basePrices;
+    // Vattenbonus (0.6, H4): kust-/flodlägen ger billiga leder ut → värda mer. Samma
+    // riktning som scoreSites i map.ts — boten föredrar robust kust/mynning (H4 som
+    // botbeteende: test:coast-locations-win).
+    const WATER_BONUS = 0.35;
 
     // Nuvarande nätverksproduktion (härledd ur egna städers omland via kartan).
     const networkProd: Record<string, number> = {};
@@ -129,9 +133,11 @@ export class FounderBot extends FounderBotBase {
           if (amt <= 0) continue;
           // Fallande avkastning på varor nätverket redan producerar → komplementaritet.
           const already = networkProd[g] ?? 0;
-          const weight = 1 / (1 + already * 0.15);
+          const weight = 1 / (1 + already * 0.35);
           score += amt * base[g] * weight;
         }
+        // H4: vattenlägen värderas upp (billiga vattenleder ut).
+        if (hasWaterAccess(map, x, y)) score *= 1 + WATER_BONUS;
         // Deterministisk tie-break via (x, y): strikt > bevarar första bästa.
         if (score > bestScore) {
           bestScore = score;

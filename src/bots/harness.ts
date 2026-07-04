@@ -1,7 +1,7 @@
 import { createEngine } from "../engine/engine";
 import { GOODS } from "../engine/types";
 import type { GameState, SimConfig } from "../engine/types";
-import { generateMap } from "../engine/map";
+import { resolveMap } from "../engine/map";
 import type { Bot, BotContext, CityRules } from "./types";
 
 export interface BotResult {
@@ -42,7 +42,7 @@ export function buildBotContext(config: SimConfig, traderId: string): BotContext
     routing: config.routing,
     investment: config.investment,
     cityRules,
-    map: config.map ? generateMap(config.seed, config.map) : undefined,
+    map: resolveMap(config) ?? undefined,
     founding: config.founding,
   };
 }

@@ -14,7 +14,7 @@ import type {
   TraderState,
 } from "./types";
 import { Rng } from "./rng";
-import { generateMap, profileFromHinterland, tileDistance } from "./map";
+import { resolveMap, profileFromHinterland, hexDistance, hasWaterAccess } from "./map";
 import type { GameMap } from "./map";
 
 /** Intern plan för en autonom leverans (aldrig del av publikt tillstånd). */
@@ -25,6 +25,8 @@ interface DeliveryPlan {
   quantity: number;
   buyCost: number;
   freight: number;
+  /** Restid för denna leverans (vattenrabatt kan sänka den). */
+  travelTime: number;
   expectedNet: number;
 }
 
@@ -118,7 +120,7 @@ export class Engine {
   constructor(config: SimConfig) {
     this.config = config;
     this.rng = new Rng(config.seed);
-    this.map = config.map ? generateMap(config.seed, config.map) : null;
+    this.map = resolveMap(config);
 
     // Marknader (§8 v0.2): en per distinkt marketId. Städer utan marketId får en
     // egen marknad (1:1). Städernas lager/priser/brist backas av dessa marknader.
@@ -277,6 +279,28 @@ export class Engine {
     return this.foundedBy.get(cityId);
   }
 
+  /**
+   * Fraktmultiplikator för en led mellan två städer (0.6, H4). Om BÅDA städerna har
+   * vattentillgång (kust/flod) och en waterFactor är satt → rabatt (~½ landkostnad)
+   * på både per-enhets-f-frakt och restid. Annars 1 (ren landled). Rena landleder,
+   * kartlöst classic-läge och saknad position påverkas ej (bakåtkompat).
+   */
+  private waterFactorFor(fromId: string, toId: string): number {
+    const wf = this.config.freight.waterFactor;
+    if (!wf || wf >= 1 || !this.map) return 1;
+    const a = this.city(fromId);
+    const b = this.city(toId);
+    if (!a?.pos || !b?.pos) return 1;
+    const aWater = hasWaterAccess(this.map, a.pos.x, a.pos.y);
+    const bWater = hasWaterAccess(this.map, b.pos.x, b.pos.y);
+    return aWater && bWater ? wf : 1;
+  }
+
+  /** Är leden mellan from/to en vattenled (billig transport, 0.6)? */
+  isWaterRoute(fromId: string, toId: string): boolean {
+    return this.waterFactorFor(fromId, toId) < 1;
+  }
+
   private route(id: string): RouteState | undefined {
     return this.state.routes.find((r) => r.id === id);
   }
@@ -321,13 +345,13 @@ export class Engine {
       const sameOwner = cityOwner === ownerId;
       const isRivalCapital = !sameOwner && cityOwner !== undefined && this.firstCityByOwner.get(cityOwner) === c.id;
       const effExcl = isRivalCapital ? startExcl : founding.exclusionRadius;
-      const d = tileDistance(x, y, c.pos.x, c.pos.y);
+      const d = hexDistance(x, y, c.pos.x, c.pos.y);
       if (d < effExcl) return; // för nära en existerande stad (startskydd/ensamrätt)
       if (sameOwner) ownCityCount++;
     }
     if (ownCityCount > 0) {
       const inReach = this.state.cities.some(
-        (c) => c.pos && this.foundedBy.get(c.id) === ownerId && tileDistance(x, y, c.pos.x, c.pos.y) <= founding.rangeRadius,
+        (c) => c.pos && this.foundedBy.get(c.id) === ownerId && hexDistance(x, y, c.pos.x, c.pos.y) <= founding.rangeRadius,
       );
       if (!inReach) return; // utom räckvidd från alla egna städer
     }
@@ -574,7 +598,8 @@ export class Engine {
         good: plan.good,
         quantity: plan.quantity,
         dest: plan.dest,
-        arrivalIn: this.config.freight.travelTime,
+        arrivalIn: plan.travelTime,
+        totalTime: plan.travelTime,
         paid: plan.buyCost + plan.freight,
       };
       route.forcedUnits = 0;
@@ -592,7 +617,13 @@ export class Engine {
     if (!owner) return null;
     const goods = route.good ? [route.good] : GOODS;
     const coeff = this.config.marketImpactCoeff;
-    const { fixedFee, perUnitFee } = this.config.freight;
+    const { fixedFee, perUnitFee, travelTime } = this.config.freight;
+    // Vattenrabatt (0.6, H4): en led mellan två vattenlägen (kust/flod) fraktas
+    // billigare (perUnitFee) OCH snabbare (travelTime). Beräknas en gång per rutt
+    // (samma i båda riktningar). Ren landled → wf = 1 (oförändrat).
+    const wf = this.waterFactorFor(route.from, route.to);
+    const waterUnitFee = perUnitFee * wf;
+    const waterTravel = Math.max(1, Math.round(travelTime * wf));
     const { deliveryVolume, sourceStockFraction, marginThreshold } = this.config.routing;
     // Tvingad leverans (spelaringripande): kringgå marginaltröskeln och använd den
     // tvingade volymen som tak. Riktning/vara väljs fortfarande efter bästa netto.
@@ -618,14 +649,14 @@ export class Engine {
         let q = Math.min(volumeCap, Math.floor(srcStock * sourceStockFraction));
         while (q >= 1) {
           const cost = q * srcPrice * (1 + coeff * (q / srcStock));
-          const freight = fixedFee + perUnitFee * q;
+          const freight = fixedFee + waterUnitFee * q;
           if (cost + freight <= owner.cash) break;
           q--;
         }
         if (q < 1) continue;
 
         const buyCost = q * srcPrice * (1 + coeff * (q / srcStock));
-        const freight = fixedFee + perUnitFee * q;
+        const freight = fixedFee + waterUnitFee * q;
         const destStock = dest.inventory[g];
         const sellImpact = 1 - coeff * (q / (destStock + q));
         const sellRev = q * dstPrice * Math.max(0, sellImpact);
@@ -633,7 +664,7 @@ export class Engine {
         // Marginaltröskeln grindar bara icke-tvingade leveranser.
         if (!forced && expectedNet <= marginThreshold) continue;
         if (!best || expectedNet > best.expectedNet) {
-          best = { good: g, src: srcId, dest: dstId, quantity: q, buyCost, freight, expectedNet };
+          best = { good: g, src: srcId, dest: dstId, quantity: q, buyCost, freight, travelTime: waterTravel, expectedNet };
         }
       }
     }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createMapConfig } from "../../engine/config";
-import { tileDistance } from "../../engine/map";
+import { hexDistance } from "../../engine/map";
 import type { CityState, GameState } from "../../engine/types";
 import { FounderBot } from "../founderBots";
 import { RivalBot } from "../rivalBot";
@@ -58,7 +58,7 @@ describe("0.5 — test:ai-plays-fair (samma regler, ingen fusk, deterministisk)"
           if (i === j) continue;
           const a = placed[i];
           const b = placed[j];
-          const d = tileDistance(a.pos!.x, a.pos!.y, b.pos!.x, b.pos!.y);
+          const d = hexDistance(a.pos!.x, a.pos!.y, b.pos!.x, b.pos!.y);
           expect(d, `avstånd ${a.id}↔${b.id}`).toBeGreaterThanOrEqual(F.exclusionRadius);
           if (b.isCapital && a.owner !== b.owner) {
             expect(d, `sabotage-skydd mot ${b.id}`).toBeGreaterThanOrEqual(startExcl);

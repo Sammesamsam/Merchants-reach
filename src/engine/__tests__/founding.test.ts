@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { createEngine } from "../engine";
 import { createMapConfig } from "../config";
-import { tileDistance } from "../map";
+import { hexDistance } from "../map";
 import type { GameMap } from "../map";
 
 /**
@@ -87,7 +87,7 @@ describe("0.4 — test:founding-rules (räckvidd/ensamrätt/kostnad)", () => {
     engine.applyAction({ type: "foundCity", ownerId: OWNER, x: first.x, y: first.y });
     // Försök grunda inom ensamrätts-radien (grannruta).
     const near = findLand(map, first.x + 1, first.y);
-    expect(tileDistance(first.x, first.y, near.x, near.y)).toBeLessThan(config.founding!.exclusionRadius);
+    expect(hexDistance(first.x, first.y, near.x, near.y)).toBeLessThan(config.founding!.exclusionRadius);
     const cashBefore = engine.getState().traders[0].cash;
     engine.applyAction({ type: "foundCity", ownerId: OWNER, x: near.x, y: near.y });
     const s = engine.getState();
@@ -103,7 +103,7 @@ describe("0.4 — test:founding-rules (räckvidd/ensamrätt/kostnad)", () => {
     engine.applyAction({ type: "foundCity", ownerId: OWNER, x: first.x, y: first.y });
     // Långt bort (utom räckvidd men utom ensamrätt).
     const far = findLand(map, map.width - 4, map.height - 4);
-    const dist = tileDistance(first.x, first.y, far.x, far.y);
+    const dist = hexDistance(first.x, first.y, far.x, far.y);
     if (dist <= config.founding!.rangeRadius) return; // kartan för liten — hoppa
     const cashBefore = engine.getState().traders[0].cash;
     engine.applyAction({ type: "foundCity", ownerId: OWNER, x: far.x, y: far.y });
@@ -123,7 +123,7 @@ describe("0.4 — test:founding-rules (räckvidd/ensamrätt/kostnad)", () => {
     let placed = false;
     for (let d = Math.ceil(F.exclusionRadius) + 1; d <= F.rangeRadius && !placed; d++) {
       const cand = findLand(map, Math.min(map.width - 2, first.x + d), first.y);
-      const dist = tileDistance(first.x, first.y, cand.x, cand.y);
+      const dist = hexDistance(first.x, first.y, cand.x, cand.y);
       if (dist >= F.exclusionRadius && dist <= F.rangeRadius) {
         engine.applyAction({ type: "foundCity", ownerId: OWNER, x: cand.x, y: cand.y });
         placed = true;

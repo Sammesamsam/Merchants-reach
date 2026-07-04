@@ -4,9 +4,18 @@ export { Engine, createEngine } from "./engine";
 export { createDefaultConfig, createMapConfig } from "./config";
 export {
   generateMap,
+  resolveMap,
+  generateBalancedMap,
+  mapSizeForPlayers,
+  scoreSites,
+  countViableStarts,
   profileFromHinterland,
-  tileDistance,
+  hexDistance,
+  hasWaterAccess,
+  neighbors,
+  axialToPixel,
+  pixelToAxial,
   countResources,
   RESOURCE_YIELD,
 } from "./map";
-export type { GameMap, Tile, Terrain, Resource, MapGenParams } from "./map";
+export type { GameMap, Tile, Terrain, Resource, MapGenParams, MapSizing, BalancedMap } from "./map";

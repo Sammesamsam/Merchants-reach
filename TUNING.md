@@ -323,3 +323,92 @@ djupaste bristen (spannmål) komprimerar minst; inga hårda tak-pegs i steady st
   SISTA tvingas till näst bästa (≥ spärr bort, lägre/lika siteValue); även omvänd
   turordning. Determinism bevarad (GreedyBot-regressionen oförändrad). Inga
   prisparameterändringar. Total testsvit: 94 gröna (17 filer).
+
+## 0.6 "Kartan" — hex-grid, kust/flod, vatten-är-billigt, skalande karta
+
+**Designprincip: grov balans, ingen tuning-jakt.** Två hårda spelregler följdes: (1) tuna
+ALDRIG kartstorlek och räckvidd samtidigt; (2) håll hela den gamla sviten grön och
+GreedyBot-vakten (78 691) orörd. H4 ("vatten är billig transport") är kärnhypotesen —
+kust och flodmynningar ska vara MÄTBART bättre lägen.
+
+### Hex-migrering (kvadrat → axial hex)
+
+Kartan är nu ett pointy-top hex-rutnät i axiala koordinater (`pos.x = q`, `pos.y = r`,
+lagringsindex `r*width + q`). `tileDistance` (Chebyshev) ersatt av `hexDistance`
+(`(|dq| + |dq+dr| + |dr|)/2`). All geometri (räckvidd/ensamrätt/omland/grannar) går via
+hex; `neighbors` ger 6 grannar. Pixelmappning: `axialToPixel`/`pixelToAxial` (cube-rounding).
+Ingen beteendeförändring i klassiskt läge — vattenrabatt är inert utan karta.
+
+### Kartgenerering (blob-baserad terräng)
+
+| Steg | Metod | Not |
+|---|---|---|
+| elevation → hav | brus + `waterFraction` | sammanhängande hav (BFS ≥ 50 % av vattnet) |
+| kust | landhex med havsgranne | `tile.coast` |
+| floder | rinner från hög elevation till hav | `tile.river`, aldrig i hav |
+| öar | småland avskilt från största landmassan | aldrig på största komponenten |
+| **terräng** | **blobbar** (`mountain` frac 4-frö, `forest` frac 5-frö) | **ÄNDRAT** från "högsta elevation = berg" → sprider malm i flera kluster så komplementära triader finns i flera regioner |
+| resurser | nod per kompatibel ruta × `resourceDensity` | grain/timber/ore→tools |
+
+**Varför blobbar:** den gamla "högsta elevation = berg" la all malm i EN bergskedja →
+FounderBot förlorade seeds där bergen låg i ett hörn. Blob-spridning ger flera
+verktygskällor → kompletta triader (spannmål+timmer+verktyg) uppstår i flera regioner.
+
+### Vatten är billigt (H4 — kärnhypotesen)
+
+`freight.waterFactor = 0.5`. En rutt mellan två städer med vattenaccess (kust ELLER flod,
+`hasWaterAccess`) får BÅDE halverad enhetsavgift OCH halverad restid (`round(travelTime × 0.5)`,
+min 1). Frakten är distansoberoende i denna motor (`fixedFee + perUnitFee×q`, platt restid) —
+vattenrabatten är alltså en ren, mätbar plats-fördel. `isWaterRoute()` exponeras för UI-färgning.
+FounderBot poängsätter vattenlägen med `WATER_BONUS = 0.35` (score ×1.35 vid vattenaccess).
+
+### Kartstorlek som formel av spelarantal + garanterade startlägen
+
+`mapSizeForPlayers`: `area = baseArea + perPlayerArea × max(1, spelarantal)`, sedan
+`width = round(√(area × 4/3))`, `height = round(area / width)`.
+
+| `MapSizing`-parameter | Värde | Roll |
+|---|---|---|
+| `baseArea` | 1236 | = beprövad enskild-grundare-yta (~44×34) → 1-spelarkarta = 0.4-baslinjen |
+| `perPlayerArea` | 260 | extra yta per spelare |
+| `guaranteedStartsPerPlayer` | 2 | minst N×spelare livskraftiga startlägen krävs |
+| `minStartScore` | 120 | tröskel för att ett läge räknas som livskraftigt |
+| `maxScoreRatio` | 8 | bästa/sämsta livskraftiga läge får inte spreada mer än 8× |
+| `maxRegenAttempts` | 12 | max omgenereringar innan bästa försök returneras |
+
+`generateBalancedMap` omgenererar (seed+försök) tills livskraftiga ≥ behov OCH ratio ≤ tak;
+annars returneras bästa försöket. `resolveMap` delas av motorn OCH bot-harnessen — samma
+karta oavsett ingång. `createMapConfig(seed, { sizing })`: 0.4/0.5:s platsvalstester
+(geography, contested) väljer BORT `mapSizing` (`sizing: false`) → fast 44×34-baslinje
+inom deras designomfång; `mapSizing` är en 0.6-feature med egna `kartan`-tester.
+
+### UI — hex-rendering
+
+Kartvyn ritar nu hex-polygoner (pointy-top) via `axialToPixel` + marginal: terrängfyllning,
+sandig kant på kust, blå ådra på flod, resursglyf. Ensamrätt/omland ritas som EXAKTA
+hex-ringar (polygon genom de 6 hörncellerna), inte cirklar. Aktiva rutter ritas som linjer —
+vattenleder blå/tjocka, landrutter grå/streckade. Paket rör sig via `totalTime` (speglar
+vattenledens kortare restid). Klick/hover mappas via `pixelToAxial`. Canvasmått räknas ur
+`axialToPixel` av bortersta hexen + marginal; "Ny karta" recomputerar storleken.
+
+### Nya test (`kartan.test.ts` 9 + `coastLocations.test.ts` 1)
+
+- **hex-geometri:** distanssymmetri, grannavstånd = 1, pixel-rundtur.
+- **kustlinje:** sammanhängande hav > 50 % av vatten (BFS), kusthex existerar, floder på
+  land över seeds, öar aldrig på största landkomponenten.
+- **garanterade startlägen:** `viableStarts ≥ N×spelare` för normal karta; fientlig
+  (`minStartScore = 10M`) → färre än garantin (regenskyddet ger upp korrekt).
+- **H4 vatten-är-billigt:** grundar vatten- vs landpar, aktiverar verktygsrutt, tickar till
+  första leverans → vattenrutt `isWaterRoute = true` med `totalTime = round(travelTime×0.5)
+  < land`; landrutt `false`.
+- **coastLocations:** FounderBots grundade städer har högre vattenaccess-andel än
+  RandomFounderBot OCH > 0.5.
+
+### Ändringslogg
+- **0.6a:** map.ts hex-omskrivning (axial, blob-terräng, kust/flod/öar, `generateBalancedMap`,
+  `resolveMap`, `mapSizeForPlayers`). config/engine/types/index/harness/founderBots uppdaterade;
+  vattenrabatt (`waterFactor 0.5`); `sizing`-opt-out för legacy-tester (baseArea 1236).
+- **0.6b:** UI hex-rendering (mapView.ts: hex-polygoner, kust/flod, hex-ringar, vattenledsfärg,
+  `totalTime`-paket, `pixelToAxial`-input). `isWaterRoute`-delegat i MapController.
+- **Determinism bevarad** (GreedyBot 78 691 orörd, klassiskt läge oförändrat). Total
+  testsvit: **104 gröna (19 filer)**. Vite-bygget grönt.

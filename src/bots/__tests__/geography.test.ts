@@ -25,7 +25,9 @@ function profit(r: BotResult): number {
 }
 
 function runFounder(seed: number, bot: FounderBot | RandomFounderBot): BotResult {
-  const config = createMapConfig(seed);
+  // Fast karta (0.4-basen): platsvalet isoleras på EN karta oberoende av spelarantal.
+  // Storleksformeln (0.6) har egna tester; här ska bara geografibeslutet mätas.
+  const config = createMapConfig(seed, { sizing: false });
   config.traders = [{ id: "bot", startCash: START, startCity: "" }];
   return runBotSim(config, bot, "bot", TICKS);
 }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createMapConfig } from "../../engine/config";
-import { generateMap, profileFromHinterland, tileDistance } from "../../engine/map";
+import { generateMap, profileFromHinterland, hexDistance } from "../../engine/map";
 import { GOODS } from "../../engine/types";
 import type { GameState } from "../../engine/types";
 import { FounderBot } from "../founderBots";
@@ -22,7 +22,10 @@ const START = 100_000;
 const FOUND_TICKS = 12; // räcker för att grunda alla tre städer (en per beslut)
 
 function mapConfig(seed: number, ids: string[]) {
-  const config = createMapConfig(seed);
+  // Fast karta (0.5-basen): solo-toppvalet och fler-spelar-körningen måste dela EXAKT
+  // samma karta för att "vem hinner först"-logiken ska gälla. Storleksformeln (0.6)
+  // skulle ge olika kartstorlek per spelarantal → separata tester för den.
+  const config = createMapConfig(seed, { sizing: false });
   config.traders = ids.map((id) => ({ id, startCash: START, startCity: "" }));
   return config;
 }
@@ -87,7 +90,7 @@ describe("0.5 — test:contested-locations (konkurrensen om lägen är verklig)"
       // Startskyddet respekterades: AI:ns huvudstad ligger utanför människans startzon.
       const F = createMapConfig(seed).founding!;
       const startExcl = F.startExclusionRadius ?? F.exclusionRadius;
-      const d = tileDistance(humanCap.pos!.x, humanCap.pos!.y, rivalCap.pos!.x, rivalCap.pos!.y);
+      const d = hexDistance(humanCap.pos!.x, humanCap.pos!.y, rivalCap.pos!.x, rivalCap.pos!.y);
       expect(d).toBeGreaterThanOrEqual(startExcl);
     });
   }

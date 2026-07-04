@@ -2,7 +2,7 @@
  * Kärntyper för simuleringskärnan.
  * Ren data — inga DOM-beroenden, inga metoder som muterar globalt tillstånd.
  */
-import type { MapGenParams } from "./map";
+import type { MapGenParams, MapSizing } from "./map";
 
 /** De fyra varorna i prototypen. */
 export const GOODS = ["grain", "timber", "beer", "tools"] as const;
@@ -93,6 +93,8 @@ export interface SimConfig {
   traders: TraderConfig[];
   /** Kartgenerering (0.4). Utelämnad = kartlöst "classic mode" (bakåtkompat). */
   map?: MapGenParams;
+  /** Storleksformel + garanterade startlägen (0.6). Utelämnad = fast kartstorlek. */
+  mapSizing?: MapSizing;
   /** Regler för stadsgrundande (0.4). Krävs för foundCity-action. */
   founding?: FoundingConfig;
 }
@@ -130,6 +132,13 @@ export interface FreightConfig {
   perUnitFee: number;
   /** Antal tickar en resa tar (last är bunden under tiden). */
   travelTime: number;
+  /**
+   * Vattenrabatt (0.6 "Kartan", H4): multiplikator på perUnitFee OCH travelTime för
+   * leder där BÅDA ändstäderna har vattentillgång (kust/flod). ~0.5 = halva
+   * landkostnaden → kustlägen och flodmynningar blir mätbart bättre lägen. Utelämnad
+   * (eller 1) = ingen rabatt (kartlöst classic-läge/bakåtkompat).
+   */
+  waterFactor?: number;
 }
 
 /**
@@ -265,6 +274,8 @@ export interface RouteDelivery {
   dest: string;
   /** Tickar kvar tills framkomst (då lasten säljs). */
   arrivalIn: number;
+  /** Total restid för leveransen (för UI-progress; vattenrabatt kan sänka den). */
+  totalTime?: number;
   /** Inköpskostnad som redan betalats (för telemetri/rationale). */
   paid: number;
 }

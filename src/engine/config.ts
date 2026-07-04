@@ -159,25 +159,48 @@ export function createDefaultConfig(seed = 1): SimConfig {
  * och interdependens automatiskt, så vi slipper handkodade produktionsprofiler.
  * Grov balans: siffrorna testar STRUKTUR ("var?" avgör), inte finjustering.
  */
-export function createMapConfig(seed = 1): SimConfig {
+export function createMapConfig(seed = 1, opts: { sizing?: boolean } = {}): SimConfig {
   const config = createDefaultConfig(seed);
   config.cities = []; // tom karta — allt grundas via foundCity
+  // Hex-karta (0.6): parametrar i hex-termer. waterFraction större än 0.4 så
+  // kustlinjer/flodmynningar blir vanliga (H4 kräver att vattenlägen faktiskt finns).
   config.map = {
-    width: 40,
-    height: 30,
-    waterFraction: 0.12,
-    forestFraction: 0.22,
-    mountainFraction: 0.18,
+    width: 44,
+    height: 34,
+    waterFraction: 0.28,
+    forestFraction: 0.2,
+    mountainFraction: 0.16,
     resourceDensity: 0.5,
   };
+  // Storleksformel + garanterade startlägen (0.6, §12 punkt 4). Kartytan ≈
+  // baseArea + perPlayerArea × spelarantal; generatorn regenererar på nästa seed
+  // tills sanity-golvet (N dugliga lägen/spelare, rimlig topp/median-spridning) nås.
+  // baseArea = det beprövade engrundar-området (~44×34): en ensam grundare ska ha
+  // gott om plats för tre komplementära städer; fler spelare växer kartan därifrån.
+  // opts.sizing === false → hoppa över formeln och använd den FASTA kartan (config.map)
+  // direkt. De platsvals-tester som ärvts från 0.4/0.5 (geography, contested) vill ha
+  // EN fast karta oberoende av spelarantal — storleksformeln (0.6) har egna tester.
+  if (opts.sizing !== false) {
+    config.mapSizing = {
+      baseArea: 1236,
+      perPlayerArea: 260,
+      guaranteedStartsPerPlayer: 2,
+      minStartScore: 120,
+      maxScoreRatio: 8,
+      maxRegenAttempts: 12,
+    };
+  }
+  // Vattenrabatt (H4): leder mellan två vattenlägen fraktas till ~halva landkostnaden.
+  config.freight = { ...config.freight, waterFactor: 0.5 };
   config.founding = {
     cost: 5000,
-    rangeRadius: 14,
+    // Radier i hexringar (0.6). Räckvidd styr NÄR spelare möts (pacing-lag §12).
+    rangeRadius: 12,
     exclusionRadius: 5,
     // Startskydd (0.5): huvudstäder radierar en större zon än vanliga städer →
     // aggressiv grannstart möjlig, sabotage-nära start intill en rival omöjlig.
     startExclusionRadius: 8,
-    harvestRadius: 4,
+    harvestRadius: 3,
     startPopulation: 80,
     startInventory: { grain: 40, timber: 30, beer: 30, tools: 20 },
     refineryCapacity: 3,

@@ -120,9 +120,22 @@ Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsi
 
 ## 10. Städer och befolkning
 
-- **Klassbaserad konsumtion** (Patrician-stil): fattiga efterfrågar mat och öl, rika efterfrågar kläder, vin och lyx
-- Städer **utvecklas när de blir rikare** — fler välbärgade invånare ändrar efterfrågeprofilen och ger städer en naturlig tillväxtresa
+### Stadstiers
+- **Village → Town → City → Megalopolis.** Nya städer grundas som Village (behöver bara basvaror)
+- Högre tier låser upp **higher-tier pops** med krav på mer avancerade varor (Town: öl/kläder · City: verktyg/lyx · Megalopolis: allt + vin/kryddor) — kopplar direkt till varulistans tre lager (§9)
+- **Tier-lyft kräver handelsöverskott, inte bara storlek** — en fattig storby förblir en fet Village. Higher-tier pops flyttar bara in där varorna de kräver finns
+
+### Tillväxt — tvåmotorsmodellen
+- **Naturlig tillväxt (långsam, universell):** möts försörjningskraven växer befolkningen ("folk får barn")
+- **Migration (snabb, selektiv):** handelsöverskott ger extra tillväxt — framgångsrika städer suger folk från omlandet. Hubbens boom är avkrokens broms; migrationen kopplar ihop städers öden (jfr trögrörlig migration §13)
+- Städer utan handelsöverskott kan fortsätta växa långsamt men faller efter i tiers
+
+### Konsumtion
+- **Klassbaserad konsumtion** (Patrician-stil): fattiga efterfrågar mat och öl, rika efterfrågar kläder, vin och lyx — klassmixen följer tier
 - Byggnader ger förädlingskapacitet och uppgraderas via teknologi
+
+### Expansionsfilosofi
+- Spelet börjar med EN stad; expansion sker över tid via små outposts (Villages) som växer med framgång — inte alla städer på dag 1. Varje nytt grundande fattas med ny information (priser, rivalens drag)
 
 ## 11. Transport och räckvidd
 

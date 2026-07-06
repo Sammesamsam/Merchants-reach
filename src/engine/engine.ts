@@ -131,6 +131,10 @@ export class Engine {
   private readonly dynamics: boolean;
   /** 0.8-submarknader på? (dynamics OCH submarket-config satt.) Annars rena 1:1-hubbar. */
   private readonly submarkets: boolean;
+  /** 0.9-arbetskraftsmodell på? (dynamics OCH labor-config satt.) Annars pop-oberoende produktion. */
+  private readonly labor: boolean;
+  /** Arbetskraftsfaktor per stad-id och vara (0..1) för INNEVARANDE tick. 1 = full bemanning. */
+  private laborFactors: Map<string, GoodMap> = new Map();
   /** Courtage-genomströmning per hub-id denna tick (units omfördelade FRÅN pool TILL subs). */
   private brokerageThroughput: Map<string, GoodMap> = new Map();
   /** Submarknadsinkomster utbetalda senaste tick (transient telemetri för UI). */
@@ -207,6 +211,10 @@ export class Engine {
     // 0.8-submarknader: aktiva bara tillsammans med dynamiken OCH när submarket-config
     // finns. Utan detta är allt rena 1:1-hubbar (classic/0.7 oförändrat, 78691 orörd).
     this.submarkets = this.dynamics && !!config.submarket;
+    // 0.9-arbetskraft: aktiv bara med dynamiken OCH när labor-config finns. Produktionen
+    // tak-styrs av befolkningen (jobb-allokering). Utan detta är produktionen pop-oberoende
+    // (classic/0.7/0.8 orört, 78691 orörd).
+    this.labor = this.dynamics && !!config.labor;
     for (const c of config.cities) this.initCityDynamics(c.id, c.tier ?? "village");
   }
 
@@ -1020,6 +1028,8 @@ export class Engine {
     for (const city of this.state.cities) {
       const cfg = cfgById.get(city.id);
       if (!cfg) continue;
+      // 0.9: fastställ tickens arbetskraftsfördelning FÖRE produktionen. No-op utan labor.
+      if (this.labor) this.computeLaborFactors(city, cfg);
       this.produce(city, cfg);
       this.applyBuildings(city);
       this.refine(city, cfg);
@@ -1072,8 +1082,93 @@ export class Engine {
         seas && seas.amplitude > 0
           ? 1 + seas.amplitude * Math.sin((2 * Math.PI * this.state.tick) / seas.period + seas.phase[g])
           : 1;
-      city.inventory[g] += base * factor * s * seasonal * tierBonus;
+      city.inventory[g] += base * factor * s * seasonal * tierBonus * this.laborFactorFor(city.id, g);
     }
+  }
+
+  /**
+   * Arbetskraftsfaktor (0.9) för en vara i en stad: andelen av sektorns fulla
+   * bemanning som befolkningen räcker till (0..1). 1 utan labor-modell.
+   */
+  private laborFactorFor(cityId: string, g: Good): number {
+    if (!this.labor) return 1;
+    return this.laborFactors.get(cityId)?.[g] ?? 1;
+  }
+
+  /**
+   * Jobb-allokering (0.9 "Sysselsättningen"). Produktionen tak-styrs av befolkningen:
+   * arbetskraft L = befolkning × participation, sektorskapacitet i units/tick vid full
+   * bemanning ger ett arbetskraftsBEHOV (kapacitet / productivity). Räcker inte L till
+   * allt fördelas den knappa arbetskraften på sektorerna efter LÖNSAMHET (marknadspris,
+   * högst först) — en timmerrik by bemannar timmer och importerar resten; när den växer
+   * bemannas fler sektorer och till slut binder markens kapacitet istället (fler munnar
+   * = nettoimportör). Deterministisk, konsumerar ingen RNG.
+   */
+  private computeLaborFactors(city: CityState, cfg: CityConfig): void {
+    const P = this.config.labor!;
+    const L = Math.max(0, city.population * P.participation);
+    const tierBonus = this.config.tiers!.productionBonusByTier[this.tierByCity.get(city.id) ?? "village"];
+    const seas = this.config.seasonality;
+    const scale = this.productionScale.get(city.id);
+    const potential = emptyGoods();
+    // Omland (samma uttryck som produce(), utan bruset → ingen RNG-konsumtion).
+    for (const g of GOODS) {
+      const base = cfg.production[g];
+      if (base === undefined || base === 0) continue;
+      const s = scale ? scale[g] : 1;
+      const seasonal =
+        seas && seas.amplitude > 0
+          ? 1 + seas.amplitude * Math.sin((2 * Math.PI * this.state.tick) / seas.period + seas.phase[g])
+          : 1;
+      potential[g] += base * s * seasonal * tierBonus;
+    }
+    // Byggnader (spelarinvesteringar bemannas som egna sektorer).
+    const native = this.nativeGoods.get(city.id);
+    const { effectPerLevel, foreignFactor } = this.config.investment;
+    for (const b of this.state.buildings) {
+      if (b.cityId !== city.id || b.level <= 0) continue;
+      const isNative = native ? native.has(b.good) : false;
+      potential[b.good] += effectPerLevel[b.good] * b.level * (isNative ? 1 : foreignFactor);
+    }
+    // Förädling (t.ex. bryggeri): bemanningen av bruket = kapaciteten.
+    for (const r of cfg.refineries) potential[r.output] += r.capacityPerTick;
+
+    // Arbetskraftsbehov vid full bemanning + totalbehov — men bara för LÖNSAMMA sektorer.
+    // En glutad sektor (pris < baspris × glutFloor) bemannas inte: arbetarna lämnar och
+    // lagret slutar växa (jobb-allokering efter lönsamhet, inte bara prioritet).
+    // Lönsamheten mäts mot MARKNADEN staden säljer in i (poolen för submarknader):
+    // en submarknads lokala buffert hålls nära mål (överskott exporteras) så dess lokala
+    // pris ser friskt ut även när poolen svämmar över — poolpriset är den sanna signalen.
+    const mkt = this.market(city.marketId ?? city.id);
+    const priceOf = (g: Good): number => (mkt ? mkt.prices[g] : city.prices[g]);
+    const base = this.config.basePrices;
+    const glut = P.glutFloor;
+    const need = emptyGoods();
+    const wanted: Good[] = [];
+    let total = 0;
+    for (const g of GOODS) {
+      need[g] = potential[g] / P.productivity;
+      if (potential[g] <= 0) continue;
+      if (priceOf(g) < base[g] * glut) continue; // glutad → bemanna inte
+      wanted.push(g);
+      total += need[g];
+    }
+    const factor = emptyGoods();
+    for (const g of GOODS) factor[g] = 1;
+    // Glutade sektorer (har kapacitet men är olönsamma) stängs av.
+    for (const g of GOODS) if (potential[g] > 0 && !wanted.includes(g)) factor[g] = 0;
+    if (total > L) {
+      // Knapp arbetskraft: fördela på de lönsamma sektorerna efter pris (högst först).
+      const order = [...wanted].sort((a, b) => priceOf(b) - priceOf(a));
+      let rem = L;
+      for (const g of order) {
+        if (need[g] <= 0) continue;
+        const give = Math.min(need[g], rem);
+        factor[g] = give / need[g];
+        rem -= give;
+      }
+    }
+    this.laborFactors.set(city.id, factor);
   }
 
   /**
@@ -1095,7 +1190,7 @@ export class Engine {
     for (const b of this.state.buildings) {
       if (b.cityId !== city.id || b.level <= 0) continue;
       const isNative = native ? native.has(b.good) : false;
-      const units = effectPerLevel[b.good] * b.level * (isNative ? 1 : foreignFactor);
+      const units = effectPerLevel[b.good] * b.level * (isNative ? 1 : foreignFactor) * this.laborFactorFor(city.id, b.good);
       if (units <= 0) continue;
       city.inventory[b.good] += units;
       const owner = this.trader(b.ownerId);
@@ -1134,7 +1229,7 @@ export class Engine {
 
       const available = city.inventory[r.input];
       const maxFromInput = Math.floor(available / r.inputPerOutput);
-      const output = Math.min(maxFromInput, r.capacityPerTick);
+      const output = Math.min(maxFromInput, r.capacityPerTick * this.laborFactorFor(city.id, r.output));
       if (output <= 0) continue;
       city.inventory[r.input] -= output * r.inputPerOutput;
       city.inventory[r.output] += output;

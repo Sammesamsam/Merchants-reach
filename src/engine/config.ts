@@ -249,5 +249,15 @@ export function createMapConfig(seed = 1, opts: { sizing?: boolean; dynamics?: b
     brokerageShare: 0.05,
     charterCost: 10000,
   };
+  // Arbetskraftsmodell (0.9 "Sysselsättningen"). Samma gate som tiers/submarket.
+  // Arbetskraft = befolkning × participation; produktionskapacitet = arbetskraft ×
+  // productivity units/tick, fördelad på sektorer efter marknadspris. Startvärden:
+  // en by är arbetskraftsbegränsad (producerar en delmängd, importerar resten), växer
+  // in i att fullt bemanna sitt omland, blir sen nettoimportör när fler munnar tillkommer.
+  config.labor = {
+    productivity: 0.5,
+    participation: 0.7,
+    glutFloor: 0.5,
+  };
   return config;
 }

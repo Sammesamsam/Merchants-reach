@@ -143,6 +143,33 @@ export interface SimConfig {
    * oförändrat). Styr buffertstorlek, de två inkomstkanalerna och charter-kostnaden.
    */
   submarket?: SubmarketConfig;
+
+  /**
+   * Arbetskraftsmodell (0.9). Aktiv endast med 0.7-dynamiken (samma gate). Utelämnad
+   * = befolkningsoberoende produktion (classic/0.7/0.8 oförändrat).
+   */
+  labor?: LaborConfig;
+}
+
+/**
+ * Arbetskraftsmodell (0.9 "Sysselsättningen"). Aktiv endast tillsammans med
+ * 0.7-dynamiken (samma gate som tiers/submarket). Produktionen tak-styrs av
+ * befolkningen: arbetskraft = befolkning × participation, produktionskapacitet =
+ * arbetskraft × productivity units/tick, fördelad på sektorer efter marknadspris.
+ * Utelämnad = befolkningsoberoende produktion (classic/0.7/0.8 oförändrat).
+ */
+export interface LaborConfig {
+  /** Enheter per arbetare och tick en sektor kan producera vid full bemanning. */
+  productivity: number;
+  /** Andel av befolkningen som ingår i arbetskraften (resten barn/gamla/tjänster). */
+  participation: number;
+  /**
+   * Lönsamhetsgrind: en sektor bemannas bara medan dess marknadspris är minst
+   * glutFloor × baspris. När en vara överproduceras och priset kollapsar (glut)
+   * lämnar arbetarna sektorn → lagret slutar växa. Bör ligga över priskatalogens
+   * priceFloorFactor så grinden slår till före prisgolvet.
+   */
+  glutFloor: number;
 }
 
 /**

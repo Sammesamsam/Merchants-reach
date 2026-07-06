@@ -428,6 +428,34 @@ body {
 .route-card.inactive {
   border-style: dashed;
 }
+/* Submarknads-medlemskap (0.8): subs auto-försörjer sin huvudmarknad. */
+.mv-membership {
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+.mv-membership-head {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.85;
+  margin-bottom: 4px;
+}
+.mv-membership-row {
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 0;
+}
+.mv-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
 .route-title {
   font-weight: 600;
   font-size: 14px;

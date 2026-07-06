@@ -34,6 +34,17 @@ const RESOURCE_GLYPH: Record<Resource, string> = { grain: "🌾", timber: "🪵"
 const TIER_GLYPH: Record<CityTier, string> = { village: "🏠", town: "🏘️", city: "🏛️" };
 const TIER_NAME: Record<CityTier, string> = { village: "Village", town: "Town", city: "City" };
 
+/**
+ * Marknadsfärg (0.8): en deterministisk kulör per huvudmarknad (hub-id). Hubbens
+ * ring, dess submarknaders kopplingslinjer och flödespaket delar färg — så det
+ * syns direkt VILKEN marknad en stad tillhör.
+ */
+function marketColor(hubId: string): string {
+  let h = 0;
+  for (let i = 0; i < hubId.length; i++) h = (h * 31 + hubId.charCodeAt(i)) >>> 0;
+  return `hsl(${h % 360}, 68%, 62%)`;
+}
+
 interface FloatMsg {
   x: number;
   y: number;
@@ -179,6 +190,10 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     drawRouteLines(controller.playerRoutes(state), own);
     drawRouteLines(controller.rivalRoutes(state), rivals);
 
+    // Marknadstillhörighet (0.8): prickad linje sub → hub i marknadens färg. Ritas
+    // UNDER städerna så markörerna ligger överst.
+    drawMarketLinks(state.cities);
+
     // Grundningsläge: ensamrätts-radie runt varje stad + omland/markör vid hover.
     if (foundMode) {
       for (const c of own) {
@@ -212,16 +227,19 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     for (const c of rivals) {
       if (!c.pos) continue;
       const { px, py } = cityPixel(c.pos);
+      const isHub = (c.role ?? "hub") === "hub";
+      const r = isHub ? HEX * 0.62 : HEX * 0.48;
       ctx.beginPath();
-      ctx.arc(px, py, HEX * 0.62, 0, Math.PI * 2);
+      ctx.arc(px, py, r, 0, Math.PI * 2);
       ctx.fillStyle = "#9b6ee8";
       ctx.fill();
       ctx.lineWidth = 2;
       ctx.strokeStyle = "#efe6ff";
       ctx.stroke();
+      if (isHub) drawMarketRing(px, py, r, c.id);
       ctx.fillStyle = "#efe6ff";
-      ctx.font = `bold ${HEX}px sans-serif`;
-      ctx.fillText("★", px, py + 1);
+      ctx.font = `bold ${isHub ? HEX : HEX * 0.8}px sans-serif`;
+      ctx.fillText(isHub ? "★" : "☆", px, py + 1);
       drawTierLabel(c, px, py);
     }
 
@@ -229,22 +247,88 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     for (const c of own) {
       if (!c.pos) continue;
       const { px, py } = cityPixel(c.pos);
+      const isHub = (c.role ?? "hub") === "hub";
+      const r = isHub ? HEX * 0.62 : HEX * 0.48;
       ctx.beginPath();
-      ctx.arc(px, py, HEX * 0.62, 0, Math.PI * 2);
+      ctx.arc(px, py, r, 0, Math.PI * 2);
       ctx.fillStyle = c.id === selectedCity ? "#ffd76a" : "#e8b13a";
       ctx.fill();
       ctx.lineWidth = 2;
       ctx.strokeStyle = c.id === selectedCity ? "#ffffff" : "#7a5a10";
       ctx.stroke();
+      // Hub = huvudmarknad: färgad marknadsring. Sub = mindre markör (auto-försörjer hubben).
+      if (isHub) drawMarketRing(px, py, r, c.id);
       ctx.fillStyle = "#10131a";
-      ctx.font = `bold ${HEX}px sans-serif`;
-      ctx.fillText("⚑", px, py + 1);
+      ctx.font = `bold ${isHub ? HEX : HEX * 0.8}px sans-serif`;
+      ctx.fillText(isHub ? "⚑" : "•", px, py + 1);
       drawTierLabel(c, px, py);
     }
 
     // Paket i transit (ekonomin lever) — egna (guld) + rivalens (lila).
     drawPackages(controller.playerRoutes(state), own, "#ffe08a");
     drawPackages(controller.rivalRoutes(state), rivals, "#c9b3ff");
+
+    // Submarknadsflöden (0.8): varor på väg mellan buffert och pool i marknadsfärg.
+    drawSubmarketFlows(state);
+  }
+
+  /** Marknadsring runt en hub: signalerar "huvudmarknad" i marknadens kulör. */
+  function drawMarketRing(px: number, py: number, r: number, hubId: string): void {
+    ctx.beginPath();
+    ctx.arc(px, py, r + 3, 0, Math.PI * 2);
+    ctx.strokeStyle = marketColor(hubId);
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+
+  /** Prickad kopplingslinje sub → hub i marknadens färg (0.8). */
+  function drawMarketLinks(cities: readonly CityState[]): void {
+    for (const c of cities) {
+      if (!c.pos || (c.role ?? "hub") === "hub") continue;
+      const hub = cities.find((x) => x.id === (c.marketId ?? c.id));
+      if (!hub?.pos) continue;
+      const a = cityPixel(c.pos);
+      const b = cityPixel(hub.pos);
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.beginPath();
+      ctx.moveTo(a.px, a.py);
+      ctx.lineTo(b.px, b.py);
+      ctx.strokeStyle = marketColor(hub.id);
+      ctx.lineWidth = 2;
+      ctx.setLineDash([2, 4]);
+      ctx.stroke();
+      ctx.restore();
+      ctx.setLineDash([]);
+    }
+  }
+
+  /**
+   * Submarknadsflöden (0.8): ett paket per vara på väg mellan en subs buffert och
+   * hubbens pool. toPool = sub → hub (överskott exporteras), toBuffer = hub → sub
+   * (brist fylls). Positionen interpoleras på arrivalIn/totalTime — spelaren ser
+   * VAR varan är och ÅT VILKET HÅLL den rör sig.
+   */
+  function drawSubmarketFlows(state: typeof controller.state): void {
+    for (const f of controller.submarketFlows(state)) {
+      const sub = state.cities.find((c) => c.id === f.subId);
+      const hub = state.cities.find((c) => c.id === f.hubId);
+      if (!sub?.pos || !hub?.pos) continue;
+      const src = f.direction === "toPool" ? sub : hub;
+      const dst = f.direction === "toPool" ? hub : sub;
+      const progress = 1 - f.arrivalIn / Math.max(1, f.totalTime);
+      const a = cityPixel(src.pos!);
+      const b = cityPixel(dst.pos!);
+      const px = a.px + (b.px - a.px) * progress;
+      const py = a.py + (b.py - a.py) * progress;
+      ctx.beginPath();
+      ctx.arc(px, py, HEX * 0.3, 0, Math.PI * 2);
+      ctx.fillStyle = marketColor(f.hubId);
+      ctx.fill();
+      ctx.font = `${Math.round(HEX * 0.82)}px serif`;
+      ctx.fillStyle = "#10131a";
+      ctx.fillText(goodIcon(f.good), px, py);
+    }
   }
 
   /**
@@ -436,9 +520,31 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       <div class="bp-head"><strong>${controller.cityName(cityId)}</strong> <small>(${city.pos?.x},${city.pos?.y}) · ${Math.round(city.population)} inv</small>
         <button class="bp-close" id="mv-deselect">✕</button></div>
       ${renderTierProgress(city)}
+      ${renderMarketRole(city)}
       <p class="mv-hint">Investera där varan är knapp — utdelning på det marknaden faktiskt köper.</p>
       <div class="bp-rows">${rows}</div>
     </div>`;
+  }
+
+  /**
+   * Marknadsroll i stadspanelen (0.8): är staden en huvudmarknad (pool) eller en
+   * submarknad som auto-försörjer sin hub? Färgpricken matchar kartans marknadsfärg.
+   */
+  function renderMarketRole(city: CityState): string {
+    const role = city.role ?? "hub";
+    const hubId = city.marketId ?? city.id;
+    const dot = `<span class="mv-dot" style="background:${marketColor(hubId)}"></span>`;
+    if (role === "sub") {
+      return `<p class="mv-hint">${dot}<strong>Submarknad</strong> → huvudmarknad <strong>${controller.cityName(
+        hubId,
+      )}</strong>. Överskott exporteras automatiskt, brister fylls från poolen.</p>`;
+    }
+    const subs = controller
+      .ownCities()
+      .filter((c) => (c.role ?? "hub") === "sub" && (c.marketId ?? c.id) === city.id);
+    return `<p class="mv-hint">${dot}<strong>Huvudmarknad</strong>${
+      subs.length ? ` · ${subs.length} submarknad${subs.length > 1 ? "er" : ""}` : ""
+    }.</p>`;
   }
 
   /**
@@ -467,15 +573,38 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
   function renderRoutes(): void {
     const host = $("mv-routes");
     const own = controller.ownCities();
-    if (own.length < 2) {
-      host.innerHTML = `<p class="mv-muted">Grunda minst två städer för att koppla rutter.</p>`;
+    const hubs = own.filter((c) => (c.role ?? "hub") === "hub");
+    const subs = own.filter((c) => (c.role ?? "hub") === "sub");
+
+    // Medlemskap (0.8): subs auto-försörjer sin huvudmarknad — ingen rutt behövs/går.
+    let membership = "";
+    if (subs.length) {
+      membership =
+        `<div class="mv-membership"><div class="mv-membership-head">🏘 Submarknader · auto-försörjer sin huvudmarknad</div>` +
+        subs
+          .map(
+            (s) =>
+              `<div class="mv-membership-row"><span class="mv-dot" style="background:${marketColor(
+                s.marketId ?? s.id,
+              )}"></span>${controller.cityName(s.id)} → <strong>${controller.cityName(
+                s.marketId ?? s.id,
+              )}</strong></div>`,
+          )
+          .join("") +
+        `</div>`;
+    }
+
+    if (hubs.length < 2) {
+      host.innerHTML =
+        membership +
+        `<p class="mv-muted">Handelsrutter kopplar <strong>huvudmarknader</strong> till varandra. Charta en submarknad (Town+) till egen huvudmarknad för att få fler att handla mellan.</p>`;
       return;
     }
     const pairs: string[] = [];
-    for (let i = 0; i < own.length; i++) {
-      for (let j = i + 1; j < own.length; j++) {
-        const a = own[i].id;
-        const b = own[j].id;
+    for (let i = 0; i < hubs.length; i++) {
+      for (let j = i + 1; j < hubs.length; j++) {
+        const a = hubs[i].id;
+        const b = hubs[j].id;
         const r = controller.routeBetween(a, b);
         if (!r) {
           pairs.push(`<div class="route-card inactive">
@@ -511,7 +640,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
         }
       }
     }
-    host.innerHTML = pairs.join("");
+    host.innerHTML = membership + pairs.join("");
   }
 
   function renderLog(): void {

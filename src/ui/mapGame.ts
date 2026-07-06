@@ -11,7 +11,7 @@
 import { Engine } from "../engine/engine";
 import { createMapConfig } from "../engine/config";
 import { GOODS } from "../engine/types";
-import type { Good, GameState, RouteState, BuildingState, GoodMap } from "../engine/types";
+import type { Good, GameState, RouteState, BuildingState, GoodMap, SubmarketFlow } from "../engine/types";
 import { profileFromHinterland, hexDistance, RESOURCE_YIELD } from "../engine/map";
 import type { GameMap } from "../engine/map";
 import { BuildingLedger } from "../telemetry/buildingLedger";
@@ -318,6 +318,22 @@ export class MapController {
 
   playerRoutes(state = this.state): RouteState[] {
     return state.routes.filter((r) => r.ownerId === PLAYER_ID);
+  }
+
+  /**
+   * Submarknadsflöden som rör spelarens städer (0.8): varor på väg mellan en
+   * submarknads buffert och dess hubs pool. Ritas som paket på kartan.
+   */
+  submarketFlows(state = this.state): SubmarketFlow[] {
+    const own = new Set(this.ownCities(state).map((c) => c.id));
+    return state.submarketFlows.filter((f) => own.has(f.subId) || own.has(f.hubId));
+  }
+
+  /** Hubben (huvudmarknaden) en stad tillhör — sig själv om den redan är hub. */
+  hubOf(cityId: string, state = this.state) {
+    const c = state.cities.find((x) => x.id === cityId);
+    if (!c) return undefined;
+    return state.cities.find((x) => x.id === (c.marketId ?? c.id));
   }
 
   routeBetween(a: string, b: string, state = this.state): RouteState | undefined {

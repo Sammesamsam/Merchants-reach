@@ -159,7 +159,7 @@ export function createDefaultConfig(seed = 1): SimConfig {
  * och interdependens automatiskt, så vi slipper handkodade produktionsprofiler.
  * Grov balans: siffrorna testar STRUKTUR ("var?" avgör), inte finjustering.
  */
-export function createMapConfig(seed = 1, opts: { sizing?: boolean } = {}): SimConfig {
+export function createMapConfig(seed = 1, opts: { sizing?: boolean; dynamics?: boolean } = {}): SimConfig {
   const config = createDefaultConfig(seed);
   config.cities = []; // tom karta — allt grundas via foundCity
   // Hex-karta (0.6): parametrar i hex-termer. waterFraction större än 0.4 så
@@ -194,6 +194,10 @@ export function createMapConfig(seed = 1, opts: { sizing?: boolean } = {}): SimC
   config.freight = { ...config.freight, waterFactor: 0.5 };
   config.founding = {
     cost: 5000,
+    // Skalande stadskostnad (0.7 "Tempo"): 5k → 8k → 12.8k … Den n:te staden kostar
+    // mer så expansion blir en RESA med beslut, inte ett blitz dag 1. Aktiv endast
+    // när !testMode (0.7-dynamiken på) — gamla platsvals-tester behåller platt 5k.
+    costScaleFactor: 1.6,
     // Radier i hexringar (0.6). Räckvidd styr NÄR spelare möts (pacing-lag §12).
     rangeRadius: 12,
     exclusionRadius: 5,
@@ -204,6 +208,36 @@ export function createMapConfig(seed = 1, opts: { sizing?: boolean } = {}): SimC
     startPopulation: 80,
     startInventory: { grain: 40, timber: 30, beer: 30, tools: 20 },
     refineryCapacity: 3,
+  };
+
+  // 0.7-dynamiken (tempot, tiers, tvåmotorstillväxt). ALLTID dokumenterad i configen,
+  // men körs bara när simuleringen inte är i testMode. dynamics === true → testMode
+  // false (dynamiken på); default (dynamics falskt) → testMode true = 0.6-beteende
+  // exakt, så de ärvda platsvals-testerna (founding/geography/contested/rival/kartan/
+  // coastLocations) förblir gröna UTAN att skrivas om. Spelet + 0.7-testerna opterar
+  // in via createMapConfig(seed, { dynamics: true }).
+  config.testMode = !opts.dynamics;
+  // Migration/tillväxt: långsam (procent/tick) och trög (EMA) så folk RÖR sig utan
+  // insta-död (§13). minPopulation-golv → grannbyar tappar folk men kollapsar inte.
+  config.growth = {
+    naturalRate: 0.0006,
+    migrationRate: 0.0025,
+    migrationSmoothing: 0.02,
+    surplusThreshold: 0,
+    shortageTolerance: 0.15,
+    minPopulation: 25,
+  };
+  // Tiers: trösklar modesta (bevisa DYNAMIK, inte siffror). surplusRequired/Window =
+  // "ihållande handelsöverskott" (200 av 300 tickar). tierGoodMinStock → tier-varan
+  // (öl→Town, verktyg→City) måste finnas att köpa: fattig storby utan öl = fet Village.
+  config.tiers = {
+    townPopThreshold: 140,
+    cityPopThreshold: 280,
+    surplusWindow: 300,
+    surplusRequired: 200,
+    tierGoodMinStock: 1,
+    maxPopByTier: { village: 200, town: 400, city: 800 },
+    productionBonusByTier: { village: 1, town: 1.08, city: 1.16 },
   };
   return config;
 }

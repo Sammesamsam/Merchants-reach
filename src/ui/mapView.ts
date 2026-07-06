@@ -11,8 +11,8 @@ import { MapController, profileLabel, MAP_START_CASH } from "./mapGame";
 import type { SitePreview } from "./mapGame";
 import { GOODS } from "../engine/types";
 import type { Good } from "../engine/types";
-import type { Terrain, Resource } from "../engine/map";
-import { axialToPixel, pixelToAxial } from "../engine/map";
+import type { CityState, CityTier } from "../engine/types";
+import type { Terrain, Resource } from "../engine/map";import { axialToPixel, pixelToAxial } from "../engine/map";
 import { goodLabel, goodIcon, money } from "./game";
 import type { LedgerEvent } from "../telemetry/buildingLedger";
 
@@ -29,6 +29,10 @@ const TERRAIN_COLOR: Record<Terrain, string> = {
   mountain: "#8a8792",
 };
 const RESOURCE_GLYPH: Record<Resource, string> = { grain: "🌾", timber: "🪵", ore: "⛏" };
+
+/** Tier-badge (0.7): visuell progression Village → Town → City ovanför staden. */
+const TIER_GLYPH: Record<CityTier, string> = { village: "🏠", town: "🏘️", city: "🏛️" };
+const TIER_NAME: Record<CityTier, string> = { village: "Village", town: "Town", city: "City" };
 
 interface FloatMsg {
   x: number;
@@ -218,6 +222,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       ctx.fillStyle = "#efe6ff";
       ctx.font = `bold ${HEX}px sans-serif`;
       ctx.fillText("★", px, py + 1);
+      drawTierLabel(c, px, py);
     }
 
     // Städer.
@@ -234,11 +239,32 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       ctx.fillStyle = "#10131a";
       ctx.font = `bold ${HEX}px sans-serif`;
       ctx.fillText("⚑", px, py + 1);
+      drawTierLabel(c, px, py);
     }
 
     // Paket i transit (ekonomin lever) — egna (guld) + rivalens (lila).
     drawPackages(controller.playerRoutes(state), own, "#ffe08a");
     drawPackages(controller.rivalRoutes(state), rivals, "#c9b3ff");
+  }
+
+  /**
+   * Tier-badge + tickande befolkning ovanför en stad (0.7). Village → Town → City
+   * signalerar progression; befolkningssiffran tickar synligt så tillväxten känns.
+   */
+  function drawTierLabel(c: CityState, px: number, py: number): void {
+    const tier = c.tier ?? "village";
+    const pop = Math.round(c.population);
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.font = `${HEX + 1}px sans-serif`;
+    ctx.fillText(TIER_GLYPH[tier], px, py - HEX * 1.25);
+    ctx.font = `bold ${Math.round(HEX * 0.82)}px sans-serif`;
+    ctx.fillStyle = "#f4ecd8";
+    ctx.strokeStyle = "rgba(10,14,20,0.85)";
+    ctx.lineWidth = 3;
+    ctx.strokeText(String(pop), px, py + HEX * 1.7);
+    ctx.fillText(String(pop), px, py + HEX * 1.7);
+    ctx.restore();
   }
 
   /** Ritar aktiva rutter som linjer; vattenleder (H4) markeras blå och tjockare. */
@@ -407,11 +433,35 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       </div>`;
     }).join("");
     return `<div class="mv-card">
-      <div class="bp-head"><strong>${controller.cityName(cityId)}</strong> <small>(${city.pos?.x},${city.pos?.y}) · ${city.population} inv</small>
+      <div class="bp-head"><strong>${controller.cityName(cityId)}</strong> <small>(${city.pos?.x},${city.pos?.y}) · ${Math.round(city.population)} inv</small>
         <button class="bp-close" id="mv-deselect">✕</button></div>
+      ${renderTierProgress(city)}
       <p class="mv-hint">Investera där varan är knapp — utdelning på det marknaden faktiskt köper.</p>
       <div class="bp-rows">${rows}</div>
     </div>`;
+  }
+
+  /**
+   * Tier-status + VAG progress mot nästa tier (0.7 §5). Spelaren ser signaler
+   * ("växande handelsöverskott ✓, befolkning 340/500"), dev-läget ser exakta tal.
+   */
+  function renderTierProgress(city: CityState): string {
+    const tier = city.tier;
+    if (!tier) return "";
+    const badge = `${TIER_GLYPH[tier]} ${TIER_NAME[tier]}`;
+    const p = city.tierProgress;
+    if (!p || !p.nextTier) {
+      return `<p class="mv-hint"><strong>${badge}</strong> · högsta tier</p>`;
+    }
+    const popOk = p.population >= p.populationNeeded;
+    const surplusOk = p.surplusTicks >= p.surplusNeeded;
+    const goodOk = p.tierGoodAvailable;
+    const mark = (ok: boolean) => (ok ? "✓" : "…");
+    const detail = debug
+      ? ` <small>(pop ${Math.round(p.population)}/${p.populationNeeded} · överskott ${p.surplusTicks}/${p.surplusNeeded} · vara ${goodOk ? "ja" : "nej"})</small>`
+      : "";
+    return `<p class="mv-hint"><strong>${badge}</strong> → ${TIER_NAME[p.nextTier]}:
+      befolkning ${mark(popOk)} · handelsöverskott ${mark(surplusOk)} · tier-vara ${mark(goodOk)}${detail}</p>`;
   }
 
   function renderRoutes(): void {
@@ -566,6 +616,12 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
         if (ev.kind === "breakeven") spawnToast(`🎉 ${ev.text}`, "good");
         else if (ev.kind === "bleeding") spawnToast(`💸 ${ev.text}`, "bad");
       }
+    }
+    // Tier-lyft (0.7): toast + flytande text vid staden — belöning för handelsdrivna städer.
+    for (const t of controller.lastTierUps) {
+      const label = t.tier === "town" ? "Town" : t.tier === "city" ? "City" : t.tier;
+      spawnToast(`${TIER_GLYPH[t.tier as CityTier] ?? "🏘️"} ${t.name} → ${label}!`, "good");
+      spawnFloat(t.cityId, `${label}! ⬆`, "gain");
     }
     if (causalLog.length > 60) causalLog.splice(0, causalLog.length - 60);
     render();

@@ -11,6 +11,14 @@ export type Good = (typeof GOODS)[number];
 /** En mängd per vara. Alla varor är alltid representerade (0 om tom). */
 export type GoodMap = Record<Good, number>;
 
+/**
+ * Stadstier (0.7 "Tempot & Tiers"). Progression Village → Town → City driver
+ * tvåmotorsmodellen: högre tier låser upp fler pop-krav (öl/verktyg), större
+ * befolkningstak och en mild produktionsbonus. Megalopolis ligger utanför scope.
+ */
+export const CITY_TIERS = ["village", "town", "city"] as const;
+export type CityTier = (typeof CITY_TIERS)[number];
+
 /** Förädlingssteg: omvandlar input→output i en stad med kapacitet. */
 export interface RefineryConfig {
   input: Good;
@@ -45,6 +53,11 @@ export interface CityConfig {
    * Reserverad för framtida submarknader; i 1:1-läget (default 1) är den vilande.
    */
   submarketWeight?: number;
+  /**
+   * Starttier (0.7). Utelämnad = village. Låter scenarier/tester seeda en stad på
+   * en högre tier (och är förberett för framtida förplacerade städer med progression).
+   */
+  tier?: CityTier;
 }
 
 /** Global simuleringskonfiguration. */
@@ -97,12 +110,72 @@ export interface SimConfig {
   mapSizing?: MapSizing;
   /** Regler för stadsgrundande (0.4). Krävs för foundCity-action. */
   founding?: FoundingConfig;
+  /**
+   * Testläge (0.7): TRUE fryser 0.7-dynamiken (stadstiers, befolkningstillväxt,
+   * migration, skalande stadskostnad) så gamla botsviter/regressioner behåller
+   * exakt sina siffror utan att skrivas om. FALSE/utelämnad + growth/tiers satta =
+   * 0.7-dynamiken aktiv. Kartlöst classic-läge saknar growth/tiers helt (orört).
+   */
+  testMode?: boolean;
+  /** Befolkningstillväxt — tvåmotorsmodellen (0.7 §10). Utelämnad = statisk pop. */
+  growth?: GrowthConfig;
+  /** Stadstiers (0.7). Utelämnad = ingen tier-progression. */
+  tiers?: TierConfig;
+}
+
+/**
+ * Tvåmotorsmodell för befolkning (0.7 §10 & §13).
+ *   Motor 1 (naturlig): försörjningskrav mötta → långsam procentuell tillväxt.
+ *   Motor 2 (migration): handelsöverskott → extra tillväxt OCH motsvarande utflytt
+ *   från städer utan överskott. Migration FLYTTAR folk (bevarande), skapar dem inte.
+ */
+export interface GrowthConfig {
+  /** Naturlig tillväxt/tick när försörjningen är mött (t.ex. 0.0008). */
+  naturalRate: number;
+  /** Andel av befolkningen som migrerar per tick från icke-överskottsstäder (trögt). */
+  migrationRate: number;
+  /** EMA-vikt för utjämnat handelssaldo (migrationsriktning ska inte flimra). */
+  migrationSmoothing: number;
+  /** Nettohandel > detta räknas som överskott (t.ex. 0). */
+  surplusThreshold: number;
+  /** Andel av efterfrågan som får vara otäckt och ändå räknas som "försörjd". */
+  shortageTolerance: number;
+  /** Befolkningsgolv: migration tömmer aldrig en stad under detta (ingen kollaps, §13). */
+  minPopulation: number;
+}
+
+/**
+ * Stadstiers (0.7). Tier-lyft kräver BÅDE befolkningströskel OCH ihållande
+ * handelsöverskott (rullande fönster) OCH att tier-varan finns tillgänglig på
+ * marknaden. "Fattig storby = fet Village" — kärnregeln. Högre tier låser upp
+ * pop-krav (öl på Town, verktyg på City), större pop-tak och en mild prodbonus.
+ */
+export interface TierConfig {
+  /** Befolkningströskel för Town resp. City. */
+  townPopThreshold: number;
+  cityPopThreshold: number;
+  /** Rullande fönster (tickar) för handelsöverskottsvillkoret. */
+  surplusWindow: number;
+  /** Antal överskotts-tickar inom fönstret som krävs (t.ex. 200 av 300). */
+  surplusRequired: number;
+  /** Tier-varan (öl för Town, verktyg för City) måste finnas i lager > detta. */
+  tierGoodMinStock: number;
+  /** Befolkningstak per tier (tillväxt bromsar vid taket). */
+  maxPopByTier: Record<CityTier, number>;
+  /** Mild produktionsbonus (multiplikator) per tier. */
+  productionBonusByTier: Record<CityTier, number>;
 }
 
 /** Regler för fri stadsplacering på kartan (0.4 "Grundaren"). */
 export interface FoundingConfig {
   /** Fast kostnad för att grunda en stad (dras från grundarens kassa). */
   cost: number;
+  /**
+   * Skalfaktor på kostnaden per redan ägd stad (0.7 "Tempo"): den n:te staden
+   * kostar cost × factor^(antal egna städer). Utelämnad/1 = platt kostnad (0.4/0.5).
+   * Aktiv endast när simuleringen inte är i testMode (0.7-dynamiken på).
+   */
+  costScaleFactor?: number;
   /** Max avstånd (tiles) från en EGEN existerande stad. Första staden fri. */
   rangeRadius: number;
   /** Ensamrätts-radie (tiles): ingen ny stad närmare NÅGON existerande stad. */
@@ -250,6 +323,20 @@ export interface CityState {
   owner?: string;
   /** Sant om staden är ägarens FÖRSTA (huvudstaden) — bär startskyddszonen (0.5). */
   isCapital?: boolean;
+  /** Stadstier (0.7). Utelämnad i statiskt/classic-läge (ingen progression). */
+  tier?: CityTier;
+  /**
+   * Framsteg mot nästa tier (0.7, dynamics-läge). Utelämnad = ingen progression.
+   * För UI: vag för spelaren, exakt i dev-läget. null nextTier = redan högsta tier.
+   */
+  tierProgress?: {
+    nextTier: CityTier | null;
+    population: number;
+    populationNeeded: number;
+    surplusTicks: number;
+    surplusNeeded: number;
+    tierGoodAvailable: boolean;
+  };
 }
 
 /** Muterbart tillstånd för en handlare under simuleringen. */

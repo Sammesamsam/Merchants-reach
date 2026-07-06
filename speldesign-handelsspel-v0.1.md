@@ -73,6 +73,7 @@ Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsi
 - **Varje stad tillhör exakt en huvudmarknad** (spelarens egen). Marknader delas inte mellan spelare
 - **Ny huvudmarknad är ett spelarbeslut, inte en algoritm:** när riket växer köper spelaren marknadsrätt (charter/privilegium av kronan, jfr historiska stapelstäder) och utser vilken stad som blir ny huvudmarknad. Kräver förberedelse — basförsörjning bör finnas innan man kopplar om
 - **Designskäl:** få prisnoder = beräkningsbart och läsbart (N² undviks), arbitrage och ekonomisk krigföring koncentreras till marknad↔marknad-lederna, som blir naturliga strategiska mål
+- **Delat lager per marknad:** huvudmarknad + dess submarknader delar EN lagerpool och EN prisbild. Submarknader bidrar med fördröjning — varor är "på väg in" till poolen (restid by→hub) och ev. liten intern fraktkostnad, så submarknadernas placering spelar roll utan per-stad-bokföring. Möjliggör hamnstads-mönstret: mainmarket inåt land + hamn-Village vid kusten som marknadens dörr mot sjörutter
 - Huvudmarknader har extra attraktionskraft (handel dras dit) och växer snabbare
 
 - **Lokala marknader** (EU5-noder, inte en global börs) — priset på stål skiljer sig mellan städer, vilket skapar arbitrage och komparativa fördelar

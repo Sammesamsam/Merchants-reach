@@ -4,6 +4,7 @@ import type {
   BuildingState,
   CityConfig,
   CityState,
+  CityTier,
   GameState,
   Good,
   GoodMap,
@@ -117,6 +118,22 @@ export class Engine {
   /** Varje ägares FÖRSTA grundade stad (0.5). ägar-id → city-id. Bär startskyddszonen. */
   private readonly firstCityByOwner: Map<string, string> = new Map();
 
+  // ── 0.7 "Tempot & Tiers" — endast aktivt när `dynamics` är sant ──────────────
+  /** 0.7-dynamiken på? (growth + tiers satta OCH inte testMode.) */
+  private readonly dynamics: boolean;
+  /** Aktuell tier per stad-id (village/town/city). */
+  private readonly tierByCity: Map<string, CityTier> = new Map();
+  /** Rullande fönster av överskotts-bitar (0/1) per stad-id. */
+  private readonly tradeWindow: Map<string, number[]> = new Map();
+  /** Löpande summa av tradeWindow (antal överskotts-tickar i fönstret). */
+  private readonly tradeWindowSum: Map<string, number> = new Map();
+  /** Ackumulerat nettohandelssaldo för INNEVARANDE tick per stad-id. */
+  private netTradeThisTick: Map<string, number> = new Map();
+  /** EMA-utjämnat handelssaldo (migrationsriktning) per stad-id. */
+  private readonly smoothedBalance: Map<string, number> = new Map();
+  /** Tier-lyft under senaste tick() (transient telemetri för UI-toast). */
+  private tierUpsThisTick: { cityId: string; name: string; tier: CityTier }[] = [];
+
   constructor(config: SimConfig) {
     this.config = config;
     this.rng = new Rng(config.seed);
@@ -166,6 +183,19 @@ export class Engine {
         return [c.id, s];
       }),
     );
+    // 0.7-dynamiken körs bara när growth+tiers är satta OCH simuleringen inte är i
+    // testMode. Annars är befolkning statisk och tiers/migration/skalkostnad vilande
+    // (0.6-beteende exakt → determinism/gamla siffror orörda).
+    this.dynamics = !!config.growth && !!config.tiers && !config.testMode;
+    for (const c of config.cities) this.initCityDynamics(c.id, c.tier ?? "village");
+  }
+
+  /** Initierar tier-/handelsfönster-tillstånd för en stad (0.7). No-op utan dynamics. */
+  private initCityDynamics(cityId: string, tier: CityTier): void {
+    this.tierByCity.set(cityId, tier);
+    this.tradeWindow.set(cityId, []);
+    this.tradeWindowSum.set(cityId, 0);
+    this.smoothedBalance.set(cityId, 0);
   }
 
   /** Returnerar en djup kopia av tillståndet (skyddar kärnans interna data). */
@@ -189,6 +219,8 @@ export class Engine {
         pos: c.pos ? { x: c.pos.x, y: c.pos.y } : undefined,
         owner: c.owner,
         isCapital: c.isCapital,
+        tier: this.dynamics ? (this.tierByCity.get(c.id) ?? "village") : undefined,
+        tierProgress: this.dynamics ? this.tierProgressFor(c) : undefined,
       })),
       traders: this.state.traders.map((t) => ({
         id: t.id,
@@ -325,7 +357,17 @@ export class Engine {
     const founding = this.config.founding;
     if (!map || !founding) return;
     const owner = this.trader(ownerId);
-    if (!owner || founding.cost > owner.cash) return;
+    if (!owner) return;
+    // Skalande stadskostnad (0.7 "Tempo"): den n:te egna staden kostar mer. Räknar
+    // ägarens BEFINTLIGA städer först (behövs även för räckviddskollen nedan). Platt
+    // kostnad i testMode (costScaleFactor vilande) → 0.4/0.5-tester oförändrade.
+    const ownCityCountPre = this.state.cities.reduce(
+      (n, c) => n + (c.pos && this.foundedBy.get(c.id) === ownerId ? 1 : 0),
+      0,
+    );
+    const scaleFactor = this.dynamics ? (founding.costScaleFactor ?? 1) : 1;
+    const cost = founding.cost * Math.pow(scaleFactor, ownCityCountPre);
+    if (cost > owner.cash) return;
     // Rutan måste ligga på kartan och inte vara vatten.
     if (x < 0 || y < 0 || x >= map.width || y >= map.height) return;
     if (!Number.isInteger(x) || !Number.isInteger(y)) return;
@@ -356,7 +398,7 @@ export class Engine {
       if (!inReach) return; // utom räckvidd från alla egna städer
     }
 
-    owner.cash -= founding.cost;
+    owner.cash -= cost;
     const id = `founded-${this.state.cities.length}-${x}-${y}`;
     const profile = profileFromHinterland(map, x, y, founding.harvestRadius);
     const cfg: CityConfig = {
@@ -372,6 +414,7 @@ export class Engine {
     };
     this.registerCity(cfg, ownerId);
   }
+
 
   /** Lägger till en stad i tillstånd + config och registrerar interna cachear (0.4). */
   private registerCity(cfg: CityConfig, ownerId: string): void {
@@ -390,6 +433,7 @@ export class Engine {
     this.state.cities.push(cityState);
     this.foundedBy.set(cfg.id, ownerId);
     if (isFirst) this.firstCityByOwner.set(ownerId, cfg.id);
+    this.initCityDynamics(cfg.id, cfg.tier ?? "village");
     const nat = new Set<Good>();
     for (const g of GOODS) if ((cfg.production[g] ?? 0) > 0) nat.add(g);
     for (const r of cfg.refineries) nat.add(r.output);
@@ -594,6 +638,9 @@ export class Engine {
       // Inköp vid källan + frakt dras direkt (kapitalbindning, som manuell travel).
       owner.cash -= plan.buyCost + plan.freight;
       src.inventory[plan.good] -= plan.quantity;
+      // Handelssaldo (0.7): källan EXPORTERAR → krediteras varans värde (driver
+      // migration/tier-överskott mot producent-hubbar).
+      this.addTrade(plan.src, plan.buyCost);
       route.delivery = {
         good: plan.good,
         quantity: plan.quantity,
@@ -687,8 +734,11 @@ export class Engine {
         const coeff = this.config.marketImpactCoeff;
         const destStock = dest.inventory[d.good];
         const impact = 1 - coeff * (d.quantity / (destStock + d.quantity));
-        owner.cash += d.quantity * dest.prices[d.good] * Math.max(0, impact);
+        const revenue = d.quantity * dest.prices[d.good] * Math.max(0, impact);
+        owner.cash += revenue;
         dest.inventory[d.good] += d.quantity;
+        // Handelssaldo (0.7): destinationen IMPORTERAR → debiteras varans värde.
+        this.addTrade(d.dest, -revenue);
       }
       route.delivery = null;
     }
@@ -710,6 +760,14 @@ export class Engine {
   tick(): void {
     const cfgById = new Map(this.config.cities.map((c) => [c.id, c]));
     this.dividendsThisTick = [];
+    this.tierUpsThisTick = [];
+    // 0.7: nollställ tickens handelssaldo och räkna om önskad lagernivå utifrån
+    // aktuell befolkning + tier (efterfrågan är dynamisk — decay/desiredStock följer
+    // med). No-op utan dynamics (statisk pop → precomputad desiredStock oförändrad).
+    if (this.dynamics) {
+      this.netTradeThisTick = new Map();
+      this.recomputeDesiredStock();
+    }
 
     // Autonoma rutter köper vid källan före städernas uppdatering — dräneringen
     // syns i källans pris redan denna tick (no-op när inga rutter finns).
@@ -735,6 +793,9 @@ export class Engine {
     this.advanceTransit();
     this.advanceRouteDeliveries();
     this.advanceBuildings();
+    // 0.7: tvåmotorstillväxt + tier-lyft körs SIST, efter att tickens handel (dispatch
+    // + framkomst) bokförts i handelssaldot. No-op utan dynamics.
+    if (this.dynamics) this.updateGrowthAndTiers();
     this.state.tick += 1;
   }
 
@@ -742,6 +803,11 @@ export class Engine {
     const noise = this.config.productionNoise;
     const scale = this.productionScale.get(city.id);
     const seas = this.config.seasonality;
+    // Mild produktionsbonus per tier (0.7): högre tier producerar något mer. 1 utan
+    // dynamics (bonus vilande) → klassiskt läge oförändrat.
+    const tierBonus = this.dynamics
+      ? this.config.tiers!.productionBonusByTier[this.tierByCity.get(city.id) ?? "village"]
+      : 1;
     for (const g of GOODS) {
       const base = cfg.production[g];
       if (base === undefined || base === 0) continue;
@@ -753,7 +819,7 @@ export class Engine {
         seas && seas.amplitude > 0
           ? 1 + seas.amplitude * Math.sin((2 * Math.PI * this.state.tick) / seas.period + seas.phase[g])
           : 1;
-      city.inventory[g] += base * factor * s * seasonal;
+      city.inventory[g] += base * factor * s * seasonal * tierBonus;
     }
   }
 
@@ -781,7 +847,7 @@ export class Engine {
       city.inventory[b.good] += units;
       const owner = this.trader(b.ownerId);
       if (!owner) continue;
-      const demand = city.population * this.config.consumptionPerCapita[b.good];
+      const demand = city.population * this.perCapita(city.id, b.good);
       const stock = city.inventory[b.good];
       const absorbed = stock > 1e-6 ? (Math.min(demand, stock) / stock) * units : 0;
       const dividend = dividendShare * city.prices[b.good] * absorbed;
@@ -826,7 +892,7 @@ export class Engine {
     for (const g of GOODS) {
       // Nollställ förra tickens brist innan ny beräkning.
       city.shortage[g] = 0;
-      const rate = this.config.consumptionPerCapita[g as Good];
+      const rate = this.perCapita(city.id, g as Good);
       if (rate === 0) continue;
       const demand = city.population * rate;
       const available = city.inventory[g];
@@ -835,6 +901,22 @@ export class Engine {
       // Otäckt efterfrågan = brist (prissignal i M2).
       city.shortage[g] = demand - consumed;
     }
+  }
+
+  /**
+   * Effektiv konsumtion per invånare för en vara (0.7). Utan dynamics = configens
+   * platta värde (klassiskt läge). Med dynamics är efterfrågan tier-beroende:
+   * Village kräver bas-pops (spannmål/timmer); Town låser upp öl; City låser upp
+   * verktyg. Så tier-lyft ÖKAR efterfrågan (test:demand-scales) och en Village
+   * konsumerar inte öl/verktyg (de decayar tills staden växer).
+   */
+  private perCapita(cityId: string, g: Good): number {
+    const base = this.config.consumptionPerCapita[g];
+    if (!this.dynamics) return base;
+    const tier = this.tierByCity.get(cityId) ?? "village";
+    if (g === "beer") return tier === "village" ? 0 : base;
+    if (g === "tools") return tier === "city" ? base : 0;
+    return base; // spannmål + timmer: bas-pops på alla tiers
   }
 
   /** Sänka: en andel av lagret försvinner varje tick (spoilage/förslitning). */
@@ -864,6 +946,139 @@ export class Engine {
       const targetPrice = base * clamped;
       city.prices[g] += (targetPrice - city.prices[g]) * convergenceRate;
     }
+  }
+
+  // ── 0.7 "Tempot & Tiers" — dynamik (endast aktiv när `dynamics` är sant) ──────
+
+  /** Bokför handelssaldo för INNEVARANDE tick (export +, import −). No-op utan dynamics. */
+  private addTrade(cityId: string, value: number): void {
+    if (!this.dynamics) return;
+    this.netTradeThisTick.set(cityId, (this.netTradeThisTick.get(cityId) ?? 0) + value);
+  }
+
+  /**
+   * Räknar om önskad lagernivå per marknad utifrån AKTUELL befolkning + tier (0.7).
+   * Efterfrågan är dynamisk: pop växer och tier-lyft låser upp öl/verktyg → desiredStock
+   * (och därmed priserna) följer med. I 1:1-läget backar en marknad en stad.
+   */
+  private recomputeDesiredStock(): void {
+    for (const d of this.desiredStock.values()) for (const g of GOODS) d[g] = 0;
+    const bf = this.config.bufferFactor;
+    for (const c of this.state.cities) {
+      const d = this.desiredStock.get(c.marketId);
+      if (!d) continue;
+      for (const g of GOODS) d[g] += c.population * this.perCapita(c.id, g) * bf;
+    }
+  }
+
+  /**
+   * Tvåmotorsmodellen + tier-lyft (0.7 §10 & §13). Körs sist i tick():
+   *   1. Bokför tickens överskotts-bit i det rullande fönstret + EMA-saldo.
+   *   2. Motor 1 (naturlig): försörjning mött → långsam procentuell tillväxt (tak/tier).
+   *   3. Motor 2 (migration): folk FLYTTAR från icke-överskottsstäder till hubbar med
+   *      överskott (bevarande, trögt, golv → ingen kollaps).
+   *   4. Tier-lyft: pop-tröskel OCH ihållande överskott OCH tier-varan tillgänglig.
+   */
+  private updateGrowthAndTiers(): void {
+    const G = this.config.growth!;
+    const T = this.config.tiers!;
+
+    // 1. Rullande överskottsfönster + utjämnat saldo (migrationsriktning).
+    //    Överskotts-BITEN läses av det UTJÄMNADE saldot, inte tickens råa värde:
+    //    handel är stötvis (kredit vid avfärd, tystnad under transit), så det råa
+    //    saldot är 0 de flesta tickar. EMA:t håller en aktivt exporterande stad
+    //    positiv mellan leveranser → "ihållande handelsöverskott" blir mätbart.
+    for (const c of this.state.cities) {
+      const bal = this.netTradeThisTick.get(c.id) ?? 0;
+      const prev = this.smoothedBalance.get(c.id) ?? 0;
+      const smoothed = prev * (1 - G.migrationSmoothing) + bal * G.migrationSmoothing;
+      this.smoothedBalance.set(c.id, smoothed);
+      const win = this.tradeWindow.get(c.id)!;
+      const bit = smoothed > G.surplusThreshold ? 1 : 0;
+      win.push(bit);
+      let sum = (this.tradeWindowSum.get(c.id) ?? 0) + bit;
+      while (win.length > T.surplusWindow) sum -= win.shift()!;
+      this.tradeWindowSum.set(c.id, sum);
+    }
+
+    // 2. Naturlig tillväxt: bara städer vars försörjning är mött (låg brist), upp till
+    //    tier-taket. (Village har lägre tak än Town/City → progression öppnar tillväxt.)
+    for (const c of this.state.cities) {
+      const cap = T.maxPopByTier[this.tierByCity.get(c.id) ?? "village"];
+      if (c.population >= cap) continue;
+      let demandSum = 0;
+      let shortageSum = 0;
+      for (const g of GOODS) {
+        demandSum += c.population * this.perCapita(c.id, g);
+        shortageSum += c.shortage[g];
+      }
+      const met = demandSum <= 1e-9 || shortageSum <= demandSum * G.shortageTolerance;
+      if (met) c.population = Math.min(cap, c.population * (1 + G.naturalRate));
+    }
+
+    // 3. Migration (bevarande): summan av utflytt från icke-överskottsstäder fördelas
+    //    på överskottsstäderna i proportion till deras (utjämnade) saldo. Trögt +
+    //    minPopulation-golv → grannbyar tappar folk men kollapsar aldrig (§13).
+    const surplus = this.state.cities.filter((c) => (this.smoothedBalance.get(c.id) ?? 0) > G.surplusThreshold);
+    const totalPull = surplus.reduce((s, c) => s + (this.smoothedBalance.get(c.id) ?? 0), 0);
+    if (surplus.length > 0 && totalPull > 0) {
+      const surplusIds = new Set(surplus.map((c) => c.id));
+      let pool = 0;
+      for (const c of this.state.cities) {
+        if (surplusIds.has(c.id) || c.population <= G.minPopulation) continue;
+        const out = Math.min(c.population - G.minPopulation, c.population * G.migrationRate);
+        c.population -= out;
+        pool += out;
+      }
+      for (const c of surplus) {
+        const cap = T.maxPopByTier[this.tierByCity.get(c.id) ?? "village"];
+        const share = (this.smoothedBalance.get(c.id) ?? 0) / totalPull;
+        c.population = Math.min(cap, c.population + pool * share);
+      }
+    }
+
+    // 4. Tier-lyft: BÅDE befolkning OCH ihållande överskott OCH tier-varan tillgänglig
+    //    (fattig storby utan öl = fet Village — kärnregeln).
+    for (const c of this.state.cities) {
+      const tier = this.tierByCity.get(c.id) ?? "village";
+      const next: CityTier | null = tier === "village" ? "town" : tier === "town" ? "city" : null;
+      if (!next) continue;
+      const popNeeded = next === "town" ? T.townPopThreshold : T.cityPopThreshold;
+      const tierGood: Good = next === "town" ? "beer" : "tools";
+      const surplusTicks = this.tradeWindowSum.get(c.id) ?? 0;
+      if (
+        c.population >= popNeeded &&
+        surplusTicks >= T.surplusRequired &&
+        c.inventory[tierGood] > T.tierGoodMinStock
+      ) {
+        this.tierByCity.set(c.id, next);
+        this.tierUpsThisTick.push({ cityId: c.id, name: c.name, tier: next });
+      }
+    }
+  }
+
+  /** Framsteg mot nästa tier för UI/dev (0.7). Returnerar undefined utan dynamics. */
+  private tierProgressFor(c: CityState): CityState["tierProgress"] {
+    const T = this.config.tiers!;
+    const tier = this.tierByCity.get(c.id) ?? "village";
+    const next: CityTier | null = tier === "village" ? "town" : tier === "town" ? "city" : null;
+    if (!next) {
+      return { nextTier: null, population: c.population, populationNeeded: 0, surplusTicks: 0, surplusNeeded: 0, tierGoodAvailable: true };
+    }
+    const tierGood: Good = next === "town" ? "beer" : "tools";
+    return {
+      nextTier: next,
+      population: c.population,
+      populationNeeded: next === "town" ? T.townPopThreshold : T.cityPopThreshold,
+      surplusTicks: this.tradeWindowSum.get(c.id) ?? 0,
+      surplusNeeded: T.surplusRequired,
+      tierGoodAvailable: c.inventory[tierGood] > T.tierGoodMinStock,
+    };
+  }
+
+  /** Tier-lyft under senaste tick() (för UI-toast/logg; ej del av GameState). */
+  getLastTierUps(): readonly { cityId: string; name: string; tier: CityTier }[] {
+    return this.tierUpsThisTick;
   }
 }
 

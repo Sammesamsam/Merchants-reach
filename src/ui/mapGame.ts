@@ -21,7 +21,7 @@ import { RivalBot } from "../bots/rivalBot";
 import type { Bot, BotContext } from "../bots/types";
 import { PLAYER_ID, goodLabel, type Arrival, type Dividend, type LogEntry } from "./game";
 
-export const MAP_START_CASH = 60_000;
+export const MAP_START_CASH = 15_000;
 
 /** AI-motståndaren (0.5 "Rivalen"): egen kassa/städer/rutter, samma regler. */
 export const RIVAL_ID = "rival";
@@ -51,12 +51,13 @@ const TREND_EPS = 0.01;
 export type Trend = "up" | "down" | "flat";
 
 export class MapController {
-  readonly config = createMapConfig(1);
+  readonly config = createMapConfig(1, { dynamics: true });
   readonly map: GameMap;
   private engine: Engine;
   private history: { prices: Record<string, Record<Good, number>> }[] = [];
   private _log: LogEntry[] = [];
   private _lastDividends: Dividend[] = [];
+  private _lastTierUps: { cityId: string; name: string; tier: string }[] = [];
   private ledger: BuildingLedger;
   private _ledgerEvents: LedgerEvent[] = [];
   private routeSeq = 0;
@@ -66,7 +67,7 @@ export class MapController {
   private _lastRivalEvent: string | null = null;
 
   constructor(seed = 1) {
-    this.config = createMapConfig(seed);
+    this.config = createMapConfig(seed, { dynamics: true });
     this.config.traders = [
       { id: PLAYER_ID, startCash: MAP_START_CASH, startCity: "" },
       { id: RIVAL_ID, startCash: MAP_START_CASH, startCity: "" },
@@ -175,6 +176,13 @@ export class MapController {
       .map((d) => ({ cityId: d.cityId, good: d.good, amount: d.amount }));
     this._ledgerEvents.push(...this.ledger.record(after, rawDividends));
 
+    // Tier-lyft (0.7): toast-underlag + händelselogg ("… har blivit Town!") — dopamin.
+    this._lastTierUps = this.engine.getLastTierUps().map((t) => ({ cityId: t.cityId, name: t.name, tier: t.tier }));
+    for (const t of this._lastTierUps) {
+      const label = t.tier === "town" ? "Town" : t.tier === "city" ? "City" : t.tier;
+      this.pushLog({ tick: after.tick, kind: "tier", text: `${this.cityName(t.cityId)} har blivit ${label}!` });
+    }
+
     const coeff = this.config.marketImpactCoeff;
     const arrivals: Arrival[] = [];
     for (const l of landing) {
@@ -196,6 +204,11 @@ export class MapController {
 
   get lastDividends(): readonly Dividend[] {
     return this._lastDividends;
+  }
+
+  /** Städer som lyfte en tier detta tick (0.7) — underlag för toast-feedback. */
+  get lastTierUps(): readonly { cityId: string; name: string; tier: string }[] {
+    return this._lastTierUps;
   }
 
   /** Nettoförmögenhet: kassa + last i transit + bokfört värde av ägda byggnader. */

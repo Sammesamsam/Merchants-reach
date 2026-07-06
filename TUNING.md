@@ -412,3 +412,106 @@ vattenledens kortare restid). Klick/hover mappas via `pixelToAxial`. Canvasmått
   `totalTime`-paket, `pixelToAxial`-input). `isWaterRoute`-delegat i MapController.
 - **Determinism bevarad** (GreedyBot 78 691 orörd, klassiskt läge oförändrat). Total
   testsvit: **104 gröna (19 filer)**. Vite-bygget grönt.
+
+## 0.7 "Tempot & Tiers" — befolkningstillväxt, stadstiers, lägre startkapital
+
+**Designprincip: pacing + progression, ingen tuning-jakt.** Kärnregeln: **tier-lyft kräver
+BÅDE befolkningströskel OCH ihållande handelsöverskott OCH att tier-varorna finns** — en
+fattig storby förblir en fet Village. Allt nytt är gated bakom `dynamics`-flaggan; klassiskt
+läge (`testMode`) och gamla kart-tester (default `createMapConfig(seed)` = `testMode: true`)
+kör exakt 0.6-mekanik. **Determinism bevarad, GreedyBot-vakten (78 691) orörd.**
+
+### `dynamics`-gaten (regressionsskydd)
+
+`createMapConfig(seed, { dynamics: true })` sätter `testMode: false` och aktiverar tillväxt +
+tiers. Utan flaggan är `testMode: true` → all ny mekanik inert (fast pop, ingen tier, ingen
+per-capita-omfördelning, ingen kostnadsskalning). Motorn kör dynamik endast när BÅDE `growth`
+OCH `tiers` finns OCH `testMode !== true` (`this.dynamics`). Alla gamla botsviter behåller sina
+siffror utan omskrivning.
+
+### Startkapital ned + stadskostnad skalar
+
+| Parameter | Värde | Roll |
+|---|---|---|
+| `MAP_START_CASH` (UI) | **15 000** (var 60 000) | tvingar EN stad först — pacing från start |
+| `founding.costScaleFactor` | 1.6 | varje ny EGEN stad kostar ×1.6 (5k → 8k → 12.8k …) |
+
+Kostnadsskalning gäller bara i `dynamics`-läge (`Math.pow(scaleFactor, egnaStäderInnan)`);
+klassiskt läge har platt `founding.cost`. Expansion är nu ett verkligt vägval, inte gratis.
+
+### Tillväxt (`growth`) — migration flyttar folk, skapar dem inte
+
+| Parameter | Värde | Roll |
+|---|---|---|
+| `naturalRate` | 0.0006 | naturlig tillväxt/tick när efterfrågan är TÄCKT (varor finns) |
+| `migrationRate` | 0.0025 | andel av en icke-överskottsstads folk som kan flytta/tick |
+| `migrationSmoothing` | 0.02 | EMA-vikt på handelsbalansen (dämpar burstig handel) |
+| `surplusThreshold` | 0 | utjämnad balans > 0 ⇒ "överskotts-tick" |
+| `shortageTolerance` | 0.15 | brist ≤ 15 % av efterfrågan ⇒ "försörjd" (naturlig tillväxt tillåts) |
+| `minPopulation` | 25 | golv — en isolerad stad krymper men kollapsar aldrig |
+
+**Bevarandeprincipen:** migration är ett NOLLSUMMESPEL — folk som lämnar en icke-överskotts-
+stad (över `minPopulation`) fördelas till överskottsstäder proportionellt mot deras utjämnade
+balans, kapat av tier-maxtaket. Bara `naturalRate` SKAPAR folk, och bara när staden är
+försörjd. En stad utan handel stagnerar/krymper mot golvet; en handelsnav växer.
+
+**Burstig-handel-fixen (viktig):** handelskrediten bokförs bara på avsändstick (export) och
+debiteras på leverans (import) — mellan leveranserna är nettohandeln 0. Rå per-tick-signal
+skulle därför sällan visa "överskott". Lösning: överskotts-biten baseras på en **EMA
+(`smoothedBalance`)** av handelsbalansen, så en aktivt exporterande stad håller sig positiv
+mellan leveranser och kan nå "ihållande överskott" (200 av 300 tick).
+
+### Tiers (`tiers`) — Village → Town → City
+
+| Parameter | Värde | Roll |
+|---|---|---|
+| `townPopThreshold` | 140 | min-pop för Town |
+| `cityPopThreshold` | 280 | min-pop för City |
+| `surplusWindow` | 300 | rullande fönsterlängd (tick) för överskott |
+| `surplusRequired` | 200 | överskotts-tick av `surplusWindow` som krävs |
+| `tierGoodMinStock` | 1 | tier-varan måste finnas i lager (> 1) vid lyft |
+| `maxPopByTier` | village 200 · town 400 · city 800 | befolkningstak per tier |
+| `productionBonusByTier` | village 1.0 · town 1.08 · city 1.16 | produktionsmultiplikator |
+
+**Tre villkor för lyft (alla krävs):** pop ≥ tröskel **OCH** överskotts-tick ≥ `surplusRequired`
+i fönstret **OCH** tier-varan i lager. Detta ÄR "fattig storby = fet Village": en folkrik men
+handelslös stad missar överskottsvillkoret och lyfter aldrig.
+
+### Efterfrågan skalar med tier (varumappning)
+
+> **Notera (spec §2):** Kläder/vin finns inte i varulistan än — de nya tier-behoven mappas mot
+> de befintliga 4 varorna. **Öl** = Town-varan (lyxbehov som Village saknar), **Verktyg** =
+> City-varan. `perCapita(city, good)`:
+> - **grain / timber:** alltid basbehov (alla tiers)
+> - **beer (öl):** Village = 0, Town/City = basbehov → en Town DRICKER, en Village inte
+> - **tools (verktyg):** endast City = basbehov, annars 0 → verktygsbehov är ett stadsbehov
+>
+> Tier-varan för lyft: **beer → Town**, **tools → City** (samma mappning). Följd: en Town drar
+> öl hårdare (öl-pris upp, brist möjlig) medan en Village aldrig får öl-brist — mätt av
+> `test:demand-scales`.
+
+### Tester (dynamics-läge, alla gröna)
+
+- **test:tiers-require-trade** — exportör med rutt når Town; folkrik men rutt-lös stad (pop 200)
+  förblir Village; ren importör förblir Village. Bevisar kärnregeln.
+- **test:migration-couples-cities** — en exportnav växer, en isolerad granne krymper men går
+  aldrig under `minPopulation` (golvet håller, ingen kollaps).
+- **test:demand-scales** — identiska städer utom tier: Town dränerar öl mer, högre öl-pris;
+  Village har öl-brist === 0.
+- **test:pacing** — FounderBot (15k start) grundar ≥1 men <3 städer på 500 tick (kostnadsskalning
+  bromsar); RivalBot grundar ≥2 städer på 3000 tick med positiv netWorth och kassa ≥ 0.
+
+### UI (mapView/mapGame)
+
+Tier-badge (🏠/🏘️/🏛️) + tickande befolkningssiffra ovanför varje stad; tier-lyft ger toast
+(`… → Town!`) + flytande text + händelseloggrad (kind `"tier"`). `MapController` exponerar
+`lastTierUps`. Kartspelet kör nu `dynamics: true` och 15k startkapital.
+
+### Ändringslogg
+- **0.7a:** types/config/engine — `dynamics`-gate, `growth`/`tiers`-config, per-capita-efterfrågan,
+  EMA-handelsbalans, migration (bevarande), tier-lyft, `costScaleFactor`. `tiers.test.ts` (3) +
+  `pacing.test.ts` (4).
+- **0.7b:** UI — tier-badge + pop-siffra (mapView), tier-toasts/logg, `lastTierUps`,
+  `MAP_START_CASH` 60k→15k, kartspel i `dynamics`-läge.
+- **Determinism bevarad** (GreedyBot 78 691 orörd, klassiskt/legacy-läge oförändrat via
+  `testMode`). Total testsvit: **111 gröna (21 filer)**.

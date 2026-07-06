@@ -1,9 +1,9 @@
-# The Merchant's Reach — Prototyp 0.6 "Tempot & Tiers"
+# The Merchant's Reach — Prototyp 0.7 "Tempot & Tiers"
 ## Spec för Claude Code
 
-> **Kontext:** 0.5 klar (Rivalen, 94 tester). Samuels speltest gav två fynd: (1) blitz-grundande — allt byggs dag 1, sen passiv inkomst = var-beslutet blir ETT beslut i stället för en resa; (2) städer saknar progression. 0.6 fixar båda: expansionstempo + stadstiers med tvåmotorstillväxt. Designdoc §10 (uppdaterad) är källan.
+> **Kontext:** 0.5 klar (Rivalen, 94 tester). Samuels speltest gav två fynd: (1) blitz-grundande — allt byggs dag 1, sen passiv inkomst = var-beslutet blir ETT beslut i stället för en resa; (2) städer saknar progression. 0.7 fixar båda: expansionstempo + stadstiers med tvåmotorstillväxt. Designdoc §10 (uppdaterad) är källan.
 >
-> **OBS:** Den tidigare skrivna 0.6-kartspecen (hex/floder) är parkerad → blir 0.7. Grov balans gäller fortfarande — vi testar DYNAMIK (växer rätt städer?), inte siffror.
+> **OBS:** Kartan (hex/floder/kust) är REDAN BYGGD som 0.6 (104/104 grönt). Denna spec heter därför 0.7 men bygger vidare på 0.6-koden. Grov balans gäller fortfarande — vi testar DYNAMIK (växer rätt städer?), inte siffror.
 
 ---
 
@@ -48,7 +48,7 @@
 
 ## 7. Utanför scope
 
-Hex/floder/kust (0.7), Megalopolis, kläder/vin/nya varor, submarknader, outpost-mekanik utöver "grunda Village", interplayer-handel, sjöfart.
+Megalopolis, kläder/vin/nya varor, submarknader, outpost-mekanik utöver "grunda Village", interplayer-handel, sjöfart.
 
 ---
-*Skapad 2026-07-04. Kedja: 0.1 → 0.2 → 0.3 → 0.4 → 0.5 → denna. Parkerad: 0.6-kartspec → omdöpes 0.7.*
+*Skapad 2026-07-05. Kedja: 0.1 → 0.2 → 0.3 → 0.4 → 0.5 → 0.6 (kartan) → denna.*

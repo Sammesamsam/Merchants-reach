@@ -48,11 +48,12 @@ describe("0.7 — test:tiers-require-trade (fet Village utan handel)", () => {
   it("handelsstaden når Town; den handelslösa storbyn förblir Village", () => {
     const config = dynamicsBase(1);
     // A: spannmålsexportör med eget litet bryggeri (öl finns → Town-varan tillgänglig).
-    // Exporterar spannmål till C (handelsöverskott → migration + tier-lyft).
-    // B: lika stor (större!) befolkning men INGA rutter → noll handelsöverskott.
+    // Rej: omland (spannmål 60 + öl 10) ger ett äkta ARBETSKRAFTSBEHOV (0.10) → A växer
+    // och drar folk. Exporterar spannmål till C → handelsöverskott → tier-lyft möjligt.
+    // B: större befolkning men INGA rutter → noll handelsöverskott.
     // C: spannmåls-sänka (importerar från A) — importör, aldrig överskott.
     config.cities = [
-      city({ id: "A", population: 100, production: { grain: 30, beer: 3 }, startInventory: { grain: 120, beer: 50 } }),
+      city({ id: "A", population: 100, production: { grain: 60, beer: 10 }, startInventory: { grain: 200, beer: 80 } }),
       city({ id: "B", population: 200, production: { grain: 20, timber: 20 }, startInventory: { grain: 120, timber: 120 } }),
       city({ id: "C", population: 60, production: { timber: 20 }, startInventory: { grain: 20, timber: 60 } }),
     ];
@@ -62,7 +63,7 @@ describe("0.7 — test:tiers-require-trade (fet Village utan handel)", () => {
     for (let t = 0; t < 1500; t++) engine.tick();
     const state = engine.getState();
 
-    // A handlade → Town (befolkning + ihållande överskott + öl tillgängligt).
+    // A har både arbetskraftsbehov (växer förbi 140) OCH handelsöverskott → Town.
     expect(cityOf(state, "A").tier, "A trades → Town").toBe("town");
     // B har MER folk men ingen handel → förblir Village. Kärnregeln.
     expect(cityOf(state, "B").tier, "B (fat village) stays Village").toBe("village");
@@ -72,12 +73,13 @@ describe("0.7 — test:tiers-require-trade (fet Village utan handel)", () => {
 });
 
 describe("0.7 — test:migration-couples-cities (hubb växer, granne tappar, ingen kollaps)", () => {
-  it("hubb med överskott växer; granne utan tappar folk trögt utan att kollapsa", () => {
+  it("hubb med arbetskraftsbehov växer; granne utan tappar folk trögt utan att kollapsa", () => {
     const config = dynamicsBase(2);
-    // H: exporterar spannmål till sänkan S → handelsöverskott (hubb).
-    // N: granne utan rutter, självförsörjd (låg brist) → ingen handel, tappar folk.
+    // H: eget omland (spannmål 60 + öl 10) → högt arbetskraftsbehov (0.10) → obesatta
+    //    jobb DRAR folk. Exporterar överskott till sänkan S.
+    // N: granne med litet omland (lågt behov) → överbefolkad → donerar folk.
     config.cities = [
-      city({ id: "H", population: 100, production: { grain: 30, beer: 3 }, startInventory: { grain: 120, beer: 50 } }),
+      city({ id: "H", population: 100, production: { grain: 60, beer: 10 }, startInventory: { grain: 200, beer: 80 } }),
       city({ id: "N", population: 100, production: { grain: 12, timber: 12 }, startInventory: { grain: 120, timber: 120 } }),
       city({ id: "S", population: 60, production: { timber: 20 }, startInventory: { grain: 20, timber: 60 } }),
     ];
@@ -89,7 +91,7 @@ describe("0.7 — test:migration-couples-cities (hubb växer, granne tappar, ing
 
     for (let t = 0; t < 300; t++) engine.tick();
     const mid = engine.getState();
-    // Hubben har vuxit, grannen har tappat folk — men trögt (ingen kollaps: > 40).
+    // Hubben har vuxit (obesatta jobb), grannen har tappat folk — men trögt (ingen kollaps).
     expect(cityOf(mid, "H").population, "hub grew").toBeGreaterThan(startH);
     expect(cityOf(mid, "N").population, "neighbor shrank").toBeLessThan(startN);
     expect(cityOf(mid, "N").population, "no collapse within window").toBeGreaterThan(40);

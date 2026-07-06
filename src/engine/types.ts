@@ -208,6 +208,12 @@ export interface GrowthConfig {
   shortageTolerance: number;
   /** Befolkningsgolv: migration tömmer aldrig en stad under detta (ingen kollaps, §13). */
   minPopulation: number;
+  /**
+   * 0.10 Motor 1-broms: över detta pop-golv växer en stad naturligt bara medan den har
+   * obesatta jobb (utjämnat arbetskraftsgap ≥ 0). Under golvet växer den ändå (bootstrap).
+   * Ignoreras utan labor-modell (0.7-beteende). Skiljt från minPopulation (migrationsgolvet).
+   */
+  naturalGrowthFloor: number;
 }
 
 /**
@@ -407,6 +413,17 @@ export interface CityState {
     surplusTicks: number;
     surplusNeeded: number;
     tierGoodAvailable: boolean;
+  };
+  /**
+   * Sysselsättning (0.10, dynamics+labor). Arbetskraft (labor = pop × participation),
+   * arbetskraftsbehov (need, Σ över lönsamma sektorer) och det utjämnade gapet (need − L).
+   * gap > 0 = staden söker folk (drar migranter), ≈ 0 = full sysselsättning, < 0 =
+   * överbefolkad (donerar folk). Utelämnad utan labor-modell.
+   */
+  employment?: {
+    labor: number;
+    need: number;
+    gap: number;
   };
 }
 

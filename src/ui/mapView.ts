@@ -348,6 +348,16 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     ctx.lineWidth = 3;
     ctx.strokeText(String(pop), px, py + HEX * 1.7);
     ctx.fillText(String(pop), px, py + HEX * 1.7);
+    // Migrationsriktning (0.10): en subtil pil bredvid pop — ▲ drar folk (obesatta jobb),
+    // ▼ tappar folk (överbefolkad). Så spelaren SER varför en stad växer/krymper.
+    const gap = c.employment?.gap;
+    if (gap !== undefined && Math.abs(gap) >= 3) {
+      ctx.font = `bold ${Math.round(HEX * 0.8)}px sans-serif`;
+      ctx.fillStyle = gap > 0 ? "#7ed07e" : "#e08a6a";
+      const glyph = gap > 0 ? "▲" : "▼";
+      ctx.strokeText(glyph, px + HEX * 1.35, py + HEX * 1.7);
+      ctx.fillText(glyph, px + HEX * 1.35, py + HEX * 1.7);
+    }
     ctx.restore();
   }
 
@@ -520,6 +530,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       <div class="bp-head"><strong>${controller.cityName(cityId)}</strong> <small>(${city.pos?.x},${city.pos?.y}) · ${Math.round(city.population)} inv</small>
         <button class="bp-close" id="mv-deselect">✕</button></div>
       ${renderTierProgress(city)}
+      ${renderEmployment(city)}
       ${renderMarketRole(city)}
       <p class="mv-hint">Investera där varan är knapp — utdelning på det marknaden faktiskt köper.</p>
       <div class="bp-rows">${rows}</div>
@@ -527,11 +538,38 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
   }
 
   /**
+   * Sysselsättning i stadspanelen (0.10): arbetskraft (L), arbetskraftsbehov (need) och
+   * gapet som en enkel indikator. Positivt gap = obesatta jobb → staden DRAR folk; ≈0 =
+   * full sysselsättning; negativt = överbefolkad → folk söker sig bort. Så spelaren
+   * förstår VARFÖR en stad växer eller krymper (migration följer arbete, inte export).
+   */
+  function renderEmployment(city: CityState): string {
+    const e = city.employment;
+    if (!e) return "";
+    const gap = e.gap;
+    let label: string;
+    let cls: string;
+    if (gap >= 3) {
+      label = "söker folk ▲";
+      cls = "mv-emp-pull";
+    } else if (gap <= -3) {
+      label = "överbefolkad ▼";
+      cls = "mv-emp-shed";
+    } else {
+      label = "full sysselsättning";
+      cls = "mv-emp-full";
+    }
+    const detail = debug
+      ? ` <small>(arbetskraft ${Math.round(e.labor)} · behov ${Math.round(e.need)} · gap ${gap.toFixed(1)})</small>`
+      : "";
+    return `<p class="mv-hint">👷 Sysselsättning: <strong class="${cls}">${label}</strong>${detail}</p>`;
+  }
+
+  /**
    * Marknadsroll i stadspanelen (0.8): är staden en huvudmarknad (pool) eller en
    * submarknad som auto-försörjer sin hub? Färgpricken matchar kartans marknadsfärg.
    */
-  function renderMarketRole(city: CityState): string {
-    const role = city.role ?? "hub";
+  function renderMarketRole(city: CityState): string {    const role = city.role ?? "hub";
     const hubId = city.marketId ?? city.id;
     const dot = `<span class="mv-dot" style="background:${marketColor(hubId)}"></span>`;
     if (role === "sub") {

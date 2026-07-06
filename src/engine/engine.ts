@@ -149,6 +149,13 @@ export class Engine {
   private netTradeThisTick: Map<string, number> = new Map();
   /** EMA-utjämnat handelssaldo (migrationsriktning) per stad-id. */
   private readonly smoothedBalance: Map<string, number> = new Map();
+  /**
+   * Arbetskraftsstatistik (0.10) per stad-id: utbud L, behov (lönsamma sektorer) och
+   * gap = need − L. Uppdateras i computeLaborFactors. gap > 0 = obesatta jobb (attraktiv).
+   */
+  private readonly laborStats: Map<string, { L: number; need: number; gap: number }> = new Map();
+  /** EMA-utjämnat arbetskraftsgap (0.10 migrationsriktning) per stad-id. */
+  private readonly smoothedGap: Map<string, number> = new Map();
   /** Tier-lyft under senaste tick() (transient telemetri för UI-toast). */
   private tierUpsThisTick: { cityId: string; name: string; tier: CityTier }[] = [];
 
@@ -224,6 +231,7 @@ export class Engine {
     this.tradeWindow.set(cityId, []);
     this.tradeWindowSum.set(cityId, 0);
     this.smoothedBalance.set(cityId, 0);
+    this.smoothedGap.set(cityId, 0);
   }
 
   /** Returnerar en djup kopia av tillståndet (skyddar kärnans interna data). */
@@ -250,6 +258,7 @@ export class Engine {
         isCapital: c.isCapital,
         tier: this.dynamics ? (this.tierByCity.get(c.id) ?? "village") : undefined,
         tierProgress: this.dynamics ? this.tierProgressFor(c) : undefined,
+        employment: this.labor ? this.employmentFor(c) : undefined,
       })),
       traders: this.state.traders.map((t) => ({
         id: t.id,
@@ -1169,6 +1178,9 @@ export class Engine {
       }
     }
     this.laborFactors.set(city.id, factor);
+    // 0.10: arbetskraftsgap = behov (Σ need över lönsamma sektorer) − utbud L. Driver
+    // migrationen (positivt gap = obesatta jobb = staden drar folk). Ingen RNG.
+    this.laborStats.set(city.id, { L, need: total, gap: total - L });
   }
 
   /**
@@ -1341,6 +1353,11 @@ export class Engine {
       const prev = this.smoothedBalance.get(c.id) ?? 0;
       const smoothed = prev * (1 - G.migrationSmoothing) + bal * G.migrationSmoothing;
       this.smoothedBalance.set(c.id, smoothed);
+      // 0.10: EMA av arbetskraftsgapet (need − L) — migrationsriktningen. Jobb är
+      // ihållande (inte stötvisa som handel), men EMA:t ger tröghet + determinism.
+      const gap = this.laborStats.get(c.id)?.gap ?? 0;
+      const prevGap = this.smoothedGap.get(c.id) ?? 0;
+      this.smoothedGap.set(c.id, prevGap * (1 - G.migrationSmoothing) + gap * G.migrationSmoothing);
       const win = this.tradeWindow.get(c.id)!;
       const bit = smoothed > G.surplusThreshold ? 1 : 0;
       win.push(bit);
@@ -1349,11 +1366,23 @@ export class Engine {
       this.tradeWindowSum.set(c.id, sum);
     }
 
+    // 0.10: migrationsriktningen följer ARBETSKRAFTSGAPET (obesatta jobb DRAR folk) när
+    // labor-modellen är på; annars faller vi tillbaka på handelssaldot (0.7-läge exakt).
+    // En hub med bruk/byggnader/stor pool-genomströmning har högt need → positivt gap →
+    // växer; en timmerrik sub mättar sitt lilla behov och börjar donera. Detta löser
+    // inversionen där navet blödde folk till sitt eget omland (0.8/0.9-speltest).
+    const migSignal = (c: CityState): number =>
+      this.labor ? (this.smoothedGap.get(c.id) ?? 0) : (this.smoothedBalance.get(c.id) ?? 0);
+
     // 2. Naturlig tillväxt: bara städer vars försörjning är mött (låg brist), upp till
     //    tier-taket. (Village har lägre tak än Town/City → progression öppnar tillväxt.)
     for (const c of this.state.cities) {
       const cap = T.maxPopByTier[this.tierByCity.get(c.id) ?? "village"];
       if (c.population >= cap) continue;
+      // 0.10 Motor 1-broms: en fullt bemannad stad (negativt gap = arbetslöshet) växer
+      // inte "gratis" in i arbetslöshet — bara medan det finns obesatta jobb (gap ≥ 0)
+      // eller pop är under baströskeln (bootstrap). Utan labor: 0.7-beteende exakt.
+      if (this.labor && c.population >= G.naturalGrowthFloor && (this.smoothedGap.get(c.id) ?? 0) < 0) continue;
       let demandSum = 0;
       let shortageSum = 0;
       for (const g of GOODS) {
@@ -1364,11 +1393,11 @@ export class Engine {
       if (met) c.population = Math.min(cap, c.population * (1 + G.naturalRate));
     }
 
-    // 3. Migration (bevarande): summan av utflytt från icke-överskottsstäder fördelas
-    //    på överskottsstäderna i proportion till deras (utjämnade) saldo. Trögt +
+    // 3. Migration (bevarande): summan av utflytt från städer med negativt gap (icke-
+    //    attraktiva) fördelas på städer med positivt gap i proportion till gapet. Trögt +
     //    minPopulation-golv → grannbyar tappar folk men kollapsar aldrig (§13).
-    const surplus = this.state.cities.filter((c) => (this.smoothedBalance.get(c.id) ?? 0) > G.surplusThreshold);
-    const totalPull = surplus.reduce((s, c) => s + (this.smoothedBalance.get(c.id) ?? 0), 0);
+    const surplus = this.state.cities.filter((c) => migSignal(c) > G.surplusThreshold);
+    const totalPull = surplus.reduce((s, c) => s + migSignal(c), 0);
     if (surplus.length > 0 && totalPull > 0) {
       const surplusIds = new Set(surplus.map((c) => c.id));
       let pool = 0;
@@ -1380,7 +1409,7 @@ export class Engine {
       }
       for (const c of surplus) {
         const cap = T.maxPopByTier[this.tierByCity.get(c.id) ?? "village"];
-        const share = (this.smoothedBalance.get(c.id) ?? 0) / totalPull;
+        const share = migSignal(c) / totalPull;
         c.population = Math.min(cap, c.population + pool * share);
       }
     }
@@ -1405,9 +1434,18 @@ export class Engine {
     }
   }
 
+  /**
+   * Sysselsättning för UI (0.10, dynamics+labor). Arbetskraft L, arbetskraftsbehov (need)
+   * och det UTJÄMNADE gapet (need − L, samma signal som migrationen använder). > 0 = staden
+   * söker folk, ≈ 0 = full sysselsättning, < 0 = överbefolkad (folk söker sig bort).
+   */
+  private employmentFor(c: CityState): CityState["employment"] {
+    const s = this.laborStats.get(c.id);
+    return { labor: s?.L ?? 0, need: s?.need ?? 0, gap: this.smoothedGap.get(c.id) ?? 0 };
+  }
+
   /** Framsteg mot nästa tier för UI/dev (0.7). Returnerar undefined utan dynamics. */
-  private tierProgressFor(c: CityState): CityState["tierProgress"] {
-    const T = this.config.tiers!;
+  private tierProgressFor(c: CityState): CityState["tierProgress"] {    const T = this.config.tiers!;
     const tier = this.tierByCity.get(c.id) ?? "village";
     const next: CityTier | null = tier === "village" ? "town" : tier === "town" ? "city" : null;
     if (!next) {

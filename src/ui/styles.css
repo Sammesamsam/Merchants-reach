@@ -1070,6 +1070,16 @@ body.map-mode #debug-toggle {
   margin: 0 0 10px;
   line-height: 1.5;
 }
+/* Sysselsättningsindikator (0.10): grön = drar folk, orange = tappar, neutral = full. */
+.mv-emp-pull {
+  color: var(--green, #7ed07e);
+}
+.mv-emp-shed {
+  color: #e08a6a;
+}
+.mv-emp-full {
+  color: #d8c98a;
+}
 .mv-muted {
   font-size: 12px;
   color: var(--muted);

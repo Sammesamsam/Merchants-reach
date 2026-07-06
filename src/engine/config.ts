@@ -226,6 +226,7 @@ export function createMapConfig(seed = 1, opts: { sizing?: boolean; dynamics?: b
     surplusThreshold: 0,
     shortageTolerance: 0.15,
     minPopulation: 25,
+    naturalGrowthFloor: 50,
   };
   // Tiers: trösklar modesta (bevisa DYNAMIK, inte siffror). surplusRequired/Window =
   // "ihållande handelsöverskott" (200 av 300 tickar). tierGoodMinStock → tier-varan

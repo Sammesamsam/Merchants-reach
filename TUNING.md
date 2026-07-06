@@ -515,3 +515,78 @@ Tier-badge (🏠/🏘️/🏛️) + tickande befolkningssiffra ovanför varje st
   `MAP_START_CASH` 60k→15k, kartspel i `dynamics`-läge.
 - **Determinism bevarad** (GreedyBot 78 691 orörd, klassiskt/legacy-läge oförändrat via
   `testMode`). Total testsvit: **111 gröna (21 filer)**.
+
+## 0.10 "Migrationen" — migration följer arbetskraftsgap, inte handelssaldo
+
+**Diagnos (0.9-speltest):** huvudstäderna (spelarens OCH AI:ns) krympte mot `minPopulation`
+medan submarknaderna svällde. Grundorsak: Motor 2 styrde flyttriktningen på `smoothedBalance`
+(EMA av nettohandel). En submarknad EXPORTERAR sitt överskott till poolen → positivt saldo →
+drar folk. Hubben tar emot och OMFÖRDELAR via poolen men bokför inget eget exportöverskott →
+saldo ≈ 0 → klassas som icke-attraktiv → **donerar folk till sitt eget omland**. "Exportöverskott"
+var fel attraktivitetssignal: en hub är attraktiv för att den erbjuder ARBETE, inte för att den
+nettoexporterar.
+
+**Fix — migrationssignalen = arbetskraftsgapet (0.10):** 0.9 räknar redan per stad och tick ett
+arbetskraftsbehov (`need = Σ potential/productivity` över LÖNSAMMA sektorer) och ett utbud
+(`L = pop × participation`). Gapet `gap = need − L` blir migrationens drivkraft:
+- `gap > 0` → obesatta jobb → staden DRAR migranter.
+- `gap < 0` → arbetslöshet/överbefolkning → staden DONERAR migranter.
+- Signalen utjämnas via EMA (`smoothedGap`, samma `migrationSmoothing 0.02`) — jobb är
+  ihållande, men EMA:t ger tröghet + determinism. `surplusThreshold 0` oförändrat (gap > 0 =
+  attraktiv). Bevarande/trögt/golv/tier-tak oförändrat: utflytt (från negativt gap, ned till
+  `minPopulation`) fördelas på positivt gap i proportion till gapet.
+
+| Parameter | Värde | Roll |
+|---|---|---|
+| `naturalGrowthFloor` | 50 | Motor 1-broms: över detta pop-golv växer en stad naturligt bara medan `smoothedGap ≥ 0` (det finns jobb att växa in i). Under golvet växer den ändå (bootstrap). |
+
+**Signal-bytet (kärnan):** Motor 2 läser `smoothedGap` när labor-modellen är på (all 0.7+-dynamik
+via `createMapConfig`), annars `smoothedBalance` (0.7-fallback exakt bevarat). Gated bakom
+`this.labor` → classic/testMode orört, **GreedyBot 78 691 orörd**. Ingen ny RNG (gapet räknas
+från redan-deterministiska storheter: `potential` utan brus, pop, priser).
+
+**Motor 1-bromsen (sekundär):** en fullt bemannad stad (negativt utjämnat gap) växer inte
+"gratis" in i arbetslöshet — naturlig tillväxt kräver `gap ≥ 0` ELLER pop < `naturalGrowthFloor`.
+Stänger kryphålet där en självförsörjande men jobbfattig by ändå kröp uppåt i pop.
+
+**Varför inversionen försvinner:** en hub har omland + bruk (bryggeri) + byggnader + stor
+pool-genomströmning → högt `need` → positivt gap → växer och drar folk. En liten timmerrik sub
+har litet `need` → när dess pop passerat behovet blir gapet negativt → slutar svälla, börjar
+donera. Emergent jämvikt: varje stad bär ungefär den pop dess sektorer kan sysselsätta
+(`gap → 0`). Verifierat i testsvep: hub 100 → ~196 (marknadens folkrikaste), tre subbar 100 → ~72.
+
+**Glut-lärdom (varför testerna bygger "riktiga" nav):** i ett litet slutet system självbegränsas
+råproduktion av glut-grinden (0.9) — överproduktion pressar priset under `glutFloor × baspris` →
+sektorn avbemannas → faller ur `need`. Ett bestående positivt gap kräver därför en SÄNKA
+(export-rutt eller lokal konsumtion) som håller varan lönsam. Konsekvens: en stad som ska växa
+till Town måste ha äkta arbetskraftsefterfrågan (omland + bruk med avsättning), inte bara folk.
+De gamla 0.7-testerna (`tiers-require-trade`, `migration-couples-cities`) förlitade sig på
+TRADE-driven tillväxt (råproducent med exportöverskott) → uppdaterade så navet har genuint behov
+(spannmål 60 + öl 10) i stället för att bara nettoexportera.
+
+### UI (mapView)
+- Stadspanel: `👷 Sysselsättning` — indikator "söker folk ▲" / "full sysselsättning" /
+  "överbefolkad ▼" (arbetskraft/behov/gap i dev-läget).
+- Karta: en subtil ▲/▼ bredvid pop-siffran på städer som drar respektive tappar folk
+  (migrationsriktning) — spelaren SER varför en stad växer.
+
+### Tester (0.10, `migration.test.ts`)
+- **test:hub-grows** (3 seeds): hub + 3 subbar, 3000 tick → hub > golvet OCH folkrikast i marknaden.
+- **test:jobs-pull-migration**: subbarna EXPORTERAR (positivt saldo) men KRYMPER; hubben omfördelar
+  (~0 saldo) men VÄXER → riktningen följer jobb, inte handel (exakt inversionen 0.10 fixar).
+- **test:migration-conserves**: med `naturalRate = 0` är totalpop bevarad (nollsumma); golv & tier-tak hålls.
+- **test:no-collapse**: jobbfattig granne planar ut på `minPopulation`, kollapsar aldrig till 0.
+- **test:labor-migration-equilibrium**: efter inkörning litet gap + stabil pop (0.9+0.10 samverkar).
+- **test:determinism**: samma seed → identisk pop-serie.
+- Uppdaterade `tiers-require-trade` + `migration-couples-cities` (labor-driven). Full svit **128 gröna (23 filer)**.
+
+### Kvarstående flaggade poster (sedan 0.8/0.9, ej i scope)
+- **Distansskalad flödesfördröjning:** submarknadsflöden använder restid by↔hub men avgiften är
+  distansoberoende — kandidat för geografisk friktion senare.
+- **Dubbeldipp:** export bokförs som kredit vid avfärd + debit vid leverans; EMA döljer det men
+  den råa handelsbalansen dippar två gånger per cykel.
+- **Timmer-glut / efterfrågesänka:** timmer saknar en förädlings-/underhållssänka (bygg/underhåll
+  som konsumerar timmer) → tenderar glut. Eget balanssteg i framtida prototyp.
+- **`surplusThreshold` för gap:** behållen 0 (positivt gap = attraktiv). Justera bara om ett
+  speltest visar för snabb/långsam omfördelning.
+

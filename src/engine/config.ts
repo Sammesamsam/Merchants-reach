@@ -239,5 +239,15 @@ export function createMapConfig(seed = 1, opts: { sizing?: boolean; dynamics?: b
     maxPopByTier: { village: 200, town: 400, city: 800 },
     productionBonusByTier: { village: 1, town: 1.08, city: 1.16 },
   };
+  // Marknadshierarki (0.8 "Submarknader"). Aktiv bara med dynamiken på (samma gate
+  // som tiers/tillväxt). Grov balans, runda tal: buffert = 20 ticks lokal konsumtion;
+  // exportutdelning 0.3 av positivt utjämnat handelssaldo; courtage 0.05 av omfördelat
+  // poolvärde; charter kostar 10 000 (kronan finns inte än — kostnaden ÄR chartern).
+  config.submarket = {
+    bufferTicks: 20,
+    exportDividendShare: 0.3,
+    brokerageShare: 0.05,
+    charterCost: 10000,
+  };
   return config;
 }

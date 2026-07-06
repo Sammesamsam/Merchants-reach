@@ -8,6 +8,16 @@ import type { MapGenParams, MapSizing } from "./map";
 export const GOODS = ["grain", "timber", "beer", "tools"] as const;
 export type Good = (typeof GOODS)[number];
 
+/**
+ * Roll i marknadshierarkin (0.8 "Submarknader").
+ *   - `hub`: huvudmarknad — äger en `MarketState` (pool, priser, brist). Enda prisnoderna.
+ *   - `sub`: submarknad — pekar på sin hub via marketId. Ingen prisnod, ingen plånbok;
+ *     har i stället en LOKAL buffert och skickar över-/underskott till/från hubbens pool.
+ * Utelämnad = hub (bakåtkompat: classic/0.7 är rena 1:1-hubbar).
+ */
+export const CITY_ROLES = ["hub", "sub"] as const;
+export type CityRole = (typeof CITY_ROLES)[number];
+
 /** En mängd per vara. Alla varor är alltid representerade (0 om tom). */
 export type GoodMap = Record<Good, number>;
 
@@ -53,6 +63,12 @@ export interface CityConfig {
    * Reserverad för framtida submarknader; i 1:1-läget (default 1) är den vilande.
    */
   submarketWeight?: number;
+  /**
+   * Roll i marknadshierarkin (0.8). Utelämnad = hub (egen marknad, 1:1). role='sub'
+   * kräver ett marketId som pekar på en hub-stad; staden får då en lokal buffert i
+   * stället för en egen prisnod.
+   */
+  role?: CityRole;
   /**
    * Starttier (0.7). Utelämnad = village. Låter scenarier/tester seeda en stad på
    * en högre tier (och är förberett för framtida förplacerade städer med progression).
@@ -121,6 +137,29 @@ export interface SimConfig {
   growth?: GrowthConfig;
   /** Stadstiers (0.7). Utelämnad = ingen tier-progression. */
   tiers?: TierConfig;
+  /**
+   * Marknadshierarki (0.8 "Submarknader"). Aktiv endast tillsammans med 0.7-dynamiken
+   * (growth+tiers OCH inte testMode). Utelämnad = rena 1:1-hubbar (classic/0.7
+   * oförändrat). Styr buffertstorlek, de två inkomstkanalerna och charter-kostnaden.
+   */
+  submarket?: SubmarketConfig;
+}
+
+/**
+ * Marknadshierarki (0.8 §8). Submarknader håller en lokal buffert (N ticks konsumtion);
+ * överskott/underskott flödar till/från hubbens pool med restidsfördröjning. Två
+ * inkomstkanaler: exportutdelning (per stad, på utjämnat handelssaldo) + courtage (per
+ * hub, på omfördelat poolvärde). Grov balans, runda tal — ingen tuning-jakt.
+ */
+export interface SubmarketConfig {
+  /** Buffertstorlek per submarknad = N ticks lokal konsumtion (målnivå). */
+  bufferTicks: number;
+  /** Kanal 1: andel av positivt utjämnat handelssaldo som betalas ägaren per tick. */
+  exportDividendShare: number;
+  /** Kanal 2: andel av omfördelat poolvärde som hubbens ägare får som courtage per tick. */
+  brokerageShare: number;
+  /** Kostnad för att chartra en ny huvudmarknad (fast). */
+  charterCost: number;
 }
 
 /**
@@ -302,8 +341,13 @@ export interface CityState {
   id: string;
   name: string;
   population: number;
-  /** Marknaden staden prissätter mot (§8 v0.2). 1:1 med staden tills submarknader införs. */
+  /** Marknaden staden prissätter mot (§8 v0.2). Hub: eget id. Sub (0.8): hubbens id. */
   marketId: string;
+  /**
+   * Roll i marknadshierarkin (0.8). Hub = egen prisnod (pool). Sub = lokal buffert som
+   * flödar mot hubbens pool. Utelämnad i classic/statiskt läge (allt är hubbar).
+   */
+  role?: CityRole;
   /**
    * Lager som staden ser. Backat av stadens marknad (samma data i 1:1-läget) och
    * exponerat här för bakåtkompatibilitet — konsumenter läser fortfarande city.inventory.
@@ -351,6 +395,27 @@ export interface TraderState {
   transitRemaining: number;
   /** Destination under transit, annars null. */
   destination: string | null;
+}
+
+/**
+ * Ett pågående buffertflöde mellan en submarknad och dess hub (0.8). Skapas när en
+ * submarknads buffert har överskott (skickas till poolen) eller underskott (beställs
+ * från poolen); anländer efter restid by↔hub (vattenrabatt återanvänds). Vid ankomst
+ * bokförs handelssaldot (exportvärde − importvärde, till hubpris) på submarknaden.
+ */
+export interface SubmarketFlow {
+  /** Submarknadens stad-id. */
+  subId: string;
+  /** Hubbens stad-id (= poolens marknad-id). */
+  hubId: string;
+  good: Good;
+  quantity: number;
+  /** 'toPool' = överskott by→hub; 'toBuffer' = underskott hub→by. */
+  direction: "toPool" | "toBuffer";
+  /** Tickar kvar tills ankomst. */
+  arrivalIn: number;
+  /** Total restid (för UI-progress). */
+  totalTime: number;
 }
 
 /** En pågående leverans i transit på en autonom rutt. */
@@ -423,6 +488,8 @@ export interface GameState {
   routes: RouteState[];
   /** Spelarägda produktionsbyggnader (0.3). Tom när inga byggen finansierats. */
   buildings: BuildingState[];
+  /** Pågående buffertflöden submarknad↔hub (0.8). Tom utan aktiva submarknader. */
+  submarketFlows: SubmarketFlow[];
 }
 
 /**
@@ -456,4 +523,7 @@ export type Action =
   | { type: "investUpgrade"; cityId: string; good: Good; ownerId: string }
   // Stadsgrundande (0.4): grunda en ny stad på kartan på (x, y). Validerar
   // kostnad/räckvidd/ensamrätt/terräng; produktionsprofil fås ur omlandet.
-  | { type: "foundCity"; ownerId: string; x: number; y: number };
+  | { type: "foundCity"; ownerId: string; x: number; y: number }
+  // Chartra ny huvudmarknad (0.8): gör en egen Town+ till hub och flyttar valda
+  // egna städer till den nya marknaden. Kostnad dras direkt; ogiltig = no-op.
+  | { type: "charterMarket"; ownerId: string; cityId: string; memberCityIds: string[] };

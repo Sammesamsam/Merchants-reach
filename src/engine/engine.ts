@@ -11,6 +11,7 @@ import type {
   MarketState,
   RouteState,
   SimConfig,
+  SubmarketFlow,
   TraderConfig,
   TraderState,
 } from "./types";
@@ -62,18 +63,25 @@ function initMarket(id: string, startInventory: Partial<GoodMap> | undefined, ba
 }
 
 /**
- * En stad refererar sin marknad: lager/priser/brist är SAMMA objekt som marknadens
- * (§8 v0.2 — separationen ligger i att marknaden är den kanoniska ägaren; staden
- * exponerar dem vidare för bakåtkompatibilitet). I 1:1-läget backar en marknad en stad.
+ * En stad refererar sin marknad. En HUB backas 1:1 av sin pool (lager/priser/brist
+ * är samma objekt — §8 v0.2). En SUB (0.8) håller i stället en EGEN lokal buffert och
+ * egen (lokal) brist, men läser hubbens priser (read-only spegel — updatePrices rör
+ * bara marknader, aldrig submarknaders bufferter). marketId pekar på hubbens marknad.
  */
 function initCityState(cfg: CityConfig, market: MarketState): CityState {
+  const isSub = cfg.role === "sub";
   return {
     id: cfg.id,
     name: cfg.name,
     population: cfg.population,
     marketId: market.id,
-    inventory: market.inventory,
-    shortage: market.shortage,
+    role: isSub ? "sub" : "hub",
+    // Sub: egen buffert (produktion landar här, lokal konsumtion tas härifrån).
+    // Hub: aliasar poolen (oförändrat 1:1-beteende).
+    inventory: isSub ? fillGoods(cfg.startInventory) : market.inventory,
+    // Sub: egen lokal brist (buffertbrist → tillväxt). Hub: poolens brist.
+    shortage: isSub ? emptyGoods() : market.shortage,
+    // Båda läser hubbens priser; för en sub är det en read-only spegel.
     prices: market.prices,
     pos: cfg.pos ? { x: cfg.pos.x, y: cfg.pos.y } : undefined,
   };
@@ -121,6 +129,12 @@ export class Engine {
   // ── 0.7 "Tempot & Tiers" — endast aktivt när `dynamics` är sant ──────────────
   /** 0.7-dynamiken på? (growth + tiers satta OCH inte testMode.) */
   private readonly dynamics: boolean;
+  /** 0.8-submarknader på? (dynamics OCH submarket-config satt.) Annars rena 1:1-hubbar. */
+  private readonly submarkets: boolean;
+  /** Courtage-genomströmning per hub-id denna tick (units omfördelade FRÅN pool TILL subs). */
+  private brokerageThroughput: Map<string, GoodMap> = new Map();
+  /** Submarknadsinkomster utbetalda senaste tick (transient telemetri för UI). */
+  private submarketIncomeThisTick: { ownerId: string; cityId: string; channel: "export" | "brokerage"; amount: number }[] = [];
   /** Aktuell tier per stad-id (village/town/city). */
   private readonly tierByCity: Map<string, CityTier> = new Map();
   /** Rullande fönster av överskotts-bitar (0/1) per stad-id. */
@@ -139,10 +153,12 @@ export class Engine {
     this.rng = new Rng(config.seed);
     this.map = resolveMap(config);
 
-    // Marknader (§8 v0.2): en per distinkt marketId. Städer utan marketId får en
-    // egen marknad (1:1). Städernas lager/priser/brist backas av dessa marknader.
+    // Marknader (§8 v0.2): en per HUB-stad, seedad från hubbens startlager. Submarknader
+    // (0.8, role='sub') får INGEN egen marknad — de pekar på hubbens marknad via marketId
+    // och håller en lokal buffert. I classic/0.7 saknar alla städer role → rena 1:1-hubbar.
     const markets = new Map<string, MarketState>();
     for (const c of config.cities) {
+      if (c.role === "sub") continue;
       const mid = marketIdOf(c);
       if (!markets.has(mid)) markets.set(mid, initMarket(mid, c.startInventory, config.basePrices));
     }
@@ -153,6 +169,7 @@ export class Engine {
       traders: config.traders.map(initTraderState),
       routes: [],
       buildings: [],
+      submarketFlows: [],
     };
     this.nativeGoods = new Map(
       config.cities.map((c) => {
@@ -187,6 +204,9 @@ export class Engine {
     // testMode. Annars är befolkning statisk och tiers/migration/skalkostnad vilande
     // (0.6-beteende exakt → determinism/gamla siffror orörda).
     this.dynamics = !!config.growth && !!config.tiers && !config.testMode;
+    // 0.8-submarknader: aktiva bara tillsammans med dynamiken OCH när submarket-config
+    // finns. Utan detta är allt rena 1:1-hubbar (classic/0.7 oförändrat, 78691 orörd).
+    this.submarkets = this.dynamics && !!config.submarket;
     for (const c of config.cities) this.initCityDynamics(c.id, c.tier ?? "village");
   }
 
@@ -213,6 +233,7 @@ export class Engine {
         name: c.name,
         population: c.population,
         marketId: c.marketId,
+        role: c.role,
         inventory: { ...c.inventory },
         shortage: { ...c.shortage },
         prices: { ...c.prices },
@@ -249,6 +270,7 @@ export class Engine {
         pendingLevel: b.pendingLevel,
         buildTicksRemaining: b.buildTicksRemaining,
       })),
+      submarketFlows: this.state.submarketFlows.map((f) => ({ ...f })),
     };
   }
 
@@ -297,6 +319,9 @@ export class Engine {
         return;
       case "foundCity":
         this.foundCity(action.ownerId, action.x, action.y);
+        return;
+      case "charterMarket":
+        this.charterMarket(action.ownerId, action.cityId, action.memberCityIds);
         return;
     }
   }
@@ -418,16 +443,25 @@ export class Engine {
 
   /** Lägger till en stad i tillstånd + config och registrerar interna cachear (0.4). */
   private registerCity(cfg: CityConfig, ownerId: string): void {
+    const isFirst = !this.firstCityByOwner.has(ownerId);
+    // 0.8: en icke-huvudstad auto-kopplas till närmsta EGNA hub som submarknad (§2).
+    // Huvudstaden (isFirst) förblir alltid en hub. Utan submarkets = ren 1:1-hub (0.7).
+    if (this.submarkets && !isFirst && cfg.pos) {
+      const hub = this.nearestOwnHub(ownerId, cfg.pos.x, cfg.pos.y);
+      if (hub) {
+        cfg.role = "sub";
+        cfg.marketId = hub.id;
+      }
+    }
     this.config.cities.push(cfg);
-    // Grundade städer är egna huvudmarknader (1:1) — skapa marknaden de backas av.
+    // Hub → egen marknad (skapas). Sub → hubbens marknad (redan skapad) via marketId.
     const mid = marketIdOf(cfg);
-    let market = this.state.markets.find((m) => m.id === mid);
+    let market = this.market(mid);
     if (!market) {
       market = initMarket(mid, cfg.startInventory, this.config.basePrices);
       this.state.markets.push(market);
     }
     const cityState = initCityState(cfg, market);
-    const isFirst = !this.firstCityByOwner.has(ownerId);
     cityState.owner = ownerId;
     cityState.isCapital = isFirst;
     this.state.cities.push(cityState);
@@ -447,6 +481,52 @@ export class Engine {
     const scale = emptyGoods();
     for (const g of GOODS) scale[g] = 1;
     this.productionScale.set(cfg.id, scale);
+  }
+
+  /**
+   * Chartrar en ny huvudmarknad (0.8 §2). Promotar en egen Town+ submarknad till hub
+   * och flyttar valda egna submarknader till den. Validerar deterministiskt:
+   *   - submarknader aktiva, ägaren + staden finns, staden är EGEN,
+   *   - staden är en submarknad (ej redan hub) och minst Town,
+   *   - ägaren har råd med charter-kostnaden.
+   * Effekt: kostnaden dras; en ny pool skapas seedad från stadens buffert (pool-frö,
+   * priser från baspris); staden aliasar nu sin egen pool; valda egna submarknader
+   * pekas om till den nya hubben. Ogiltig charter = ren no-op. (test:charter-rules)
+   */
+  private charterMarket(ownerId: string, cityId: string, memberCityIds: string[]): void {
+    if (!this.submarkets) return;
+    const owner = this.trader(ownerId);
+    const city = this.city(cityId);
+    if (!owner || !city) return;
+    if (this.foundedBy.get(cityId) !== ownerId) return; // måste vara egen stad
+    if (city.role !== "sub") return; // ej redan hub
+    if ((this.tierByCity.get(cityId) ?? "village") === "village") return; // Town+ krav
+    const cost = this.config.submarket!.charterCost;
+    if (owner.cash < cost) return;
+
+    owner.cash -= cost;
+    // Ny huvudmarknad seedad från stadens buffert (pool-frö); priser från baspris.
+    const market = initMarket(cityId, city.inventory, this.config.basePrices);
+    this.state.markets.push(market);
+    this.desiredStock.set(cityId, emptyGoods()); // nästa recompute fyller aggregatet
+    // Promota staden till hub: den aliasar nu sin egen pool (lager/brist/priser).
+    city.role = "hub";
+    city.marketId = cityId;
+    city.inventory = market.inventory;
+    city.shortage = market.shortage;
+    city.prices = market.prices;
+    // Flytta valda EGNA submarknader till den nya marknaden (ingen auto-omkoppling).
+    for (const mid of memberCityIds) {
+      if (mid === cityId) continue;
+      const member = this.city(mid);
+      if (!member || this.foundedBy.get(mid) !== ownerId || member.role !== "sub") continue;
+      member.marketId = cityId;
+      member.prices = market.prices; // läser nu den nya hubbens priser
+    }
+    // Avbryt buffertflöden knutna till omkopplade städer (gammal hub-referens ogiltig).
+    this.state.submarketFlows = this.state.submarketFlows.filter(
+      (f) => f.subId !== cityId && !memberCityIds.includes(f.subId),
+    );
   }
 
   /**
@@ -501,6 +581,9 @@ export class Engine {
     if (this.route(routeId)) return;
     const owner = this.trader(ownerId);
     if (!owner || from === to || !this.city(from) || !this.city(to)) return;
+    // 0.8: rutter går bara hub↔hub — submarknader har ingen prisnod och kan aldrig
+    // vara rutt-ändpunkt (§1). No-op utan submarkets (rena hubbar → oförändrat).
+    if (this.submarkets && (this.city(from)!.role === "sub" || this.city(to)!.role === "sub")) return;
     const fee = this.config.routing.activationFee;
     if (fee > owner.cash) return;
     owner.cash -= fee;
@@ -523,6 +606,10 @@ export class Engine {
 
   private city(id: string): CityState | undefined {
     return this.state.cities.find((c) => c.id === id);
+  }
+
+  private market(id: string): MarketState | undefined {
+    return this.state.markets.find((m) => m.id === id);
   }
 
   /**
@@ -745,6 +832,158 @@ export class Engine {
   }
 
   /**
+   * Buffertflöden submarknad→/←hub (0.8). Körs efter konsumtion: en submarknads
+   * buffert jämförs mot sitt mål (N ticks lokal konsumtion). Överskott skickas till
+   * hubbens pool, underskott beställs från poolen — båda med restidsfördröjning
+   * (by↔hub, vattenrabatt återanvänd). En strypventil: högst ETT flöde i transit per
+   * (submarknad, vara) → ingen översändning. Deterministiskt (fast ordning, ingen RNG).
+   */
+  private dispatchSubmarketFlows(): void {
+    const bufferTicks = this.config.submarket!.bufferTicks;
+    for (const sub of this.state.cities) {
+      if (sub.role !== "sub") continue;
+      const hubId = sub.marketId;
+      const pool = this.market(hubId);
+      if (!pool) continue;
+      const t = this.submarketFlowTime(sub, hubId);
+      for (const g of GOODS) {
+        // Redan ett flöde i transit för (submarknad, vara)? Hoppa (strypventil).
+        if (this.state.submarketFlows.some((f) => f.subId === sub.id && f.good === g)) continue;
+        const target = sub.population * this.perCapita(sub.id, g) * bufferTicks;
+        const delta = sub.inventory[g] - target;
+        if (delta >= 1) {
+          // Överskott: skicka mängden över målet till hubbens pool.
+          const q = Math.floor(delta);
+          sub.inventory[g] -= q;
+          this.state.submarketFlows.push({ subId: sub.id, hubId, good: g, quantity: q, direction: "toPool", arrivalIn: t, totalTime: t });
+        } else if (delta <= -1) {
+          // Underskott: beställ upp till målet, begränsat av vad poolen faktiskt har.
+          const need = Math.floor(-delta);
+          const take = Math.min(need, Math.floor(pool.inventory[g]));
+          if (take >= 1) {
+            pool.inventory[g] -= take;
+            // Courtage-genomströmning: hubben omfördelar poolvärde till submarknaden.
+            this.addBrokerageThroughput(hubId, g, take);
+            this.state.submarketFlows.push({ subId: sub.id, hubId, good: g, quantity: take, direction: "toBuffer", arrivalIn: t, totalTime: t });
+          }
+        }
+      }
+    }
+  }
+
+  private addBrokerageThroughput(hubId: string, g: Good, q: number): void {
+    let m = this.brokerageThroughput.get(hubId);
+    if (!m) {
+      m = emptyGoods();
+      this.brokerageThroughput.set(hubId, m);
+    }
+    m[g] += q;
+  }
+
+  /**
+   * Restid för ett buffertflöde submarknad↔hub (0.8). Skalar med hex-avståndet (1
+   * tick/tile) och halveras på en vattenled (waterFactor) — så NÄRA placering + kust
+   * ger snabbare flöden = mindre kapitalbindning = bättre struktur (H5). Utan
+   * positioner (icke-kartläge) faller den tillbaka på freight.travelTime.
+   */
+  private submarketFlowTime(sub: CityState, hubId: string): number {
+    const wf = this.waterFactorFor(sub.id, hubId);
+    const hub = this.city(hubId);
+    if (sub.pos && hub?.pos) {
+      return Math.max(1, Math.round(hexDistance(sub.pos.x, sub.pos.y, hub.pos.x, hub.pos.y) * wf));
+    }
+    return Math.max(1, Math.round(this.config.freight.travelTime * wf));
+  }
+
+  /** Närmsta EGNA hub (hex-avstånd) till en position (0.8, auto-koppling/charter). */
+  private nearestOwnHub(ownerId: string, x: number, y: number): CityState | undefined {
+    let best: CityState | undefined;
+    let bestD = Infinity;
+    for (const c of this.state.cities) {
+      if (c.role !== "hub" || !c.pos || this.foundedBy.get(c.id) !== ownerId) continue;
+      const d = hexDistance(x, y, c.pos.x, c.pos.y);
+      if (d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Framflyttar pågående buffertflöden (0.8). Vid ankomst landar lasten i poolen
+   * (export) eller bufferten (import) och handelssaldot bokförs på submarknaden till
+   * HUBBENS pris (§8: nettoflöde värderat till hubpris vid leverans → matar samma
+   * EMA som 0.7 → tier-lyft/migration fungerar oförändrat för submarknader).
+   */
+  private advanceSubmarketFlows(): void {
+    const remaining: SubmarketFlow[] = [];
+    for (const f of this.state.submarketFlows) {
+      f.arrivalIn -= 1;
+      if (f.arrivalIn > 0) {
+        remaining.push(f);
+        continue;
+      }
+      const pool = this.market(f.hubId);
+      const price = pool ? pool.prices[f.good] : 0;
+      if (f.direction === "toPool") {
+        if (pool) pool.inventory[f.good] += f.quantity;
+        this.addTrade(f.subId, f.quantity * price); // export → kredit
+      } else {
+        const sub = this.city(f.subId);
+        if (sub) sub.inventory[f.good] += f.quantity;
+        this.addTrade(f.subId, -f.quantity * price); // import → debet
+      }
+    }
+    this.state.submarketFlows = remaining;
+  }
+
+  /**
+   * Tvåkanalsinkomst (0.8 §8). Körs sist, efter att tickens handel + EMA bokförts:
+   *   Kanal 1 (exportutdelning): varje stad betalar sin ägare andel × max(0, utjämnat
+   *     handelssaldo). Importtunga/självförsörjande städer ger ~0 (no-idle-empire).
+   *   Kanal 2 (courtage): hubbens ägare får andel × omfördelat poolvärde (till hubpris)
+   *     — samma "absorptions"-idé som byggnadsutdelningen: bara varor som faktiskt rör
+   *     sig genom poolen betalar. En mättad/oanvänd pool ger noll (no-money-printer).
+   */
+  private applySubmarketIncome(): void {
+    const { exportDividendShare, brokerageShare } = this.config.submarket!;
+    // Kanal 1: exportutdelning per stad.
+    for (const c of this.state.cities) {
+      const ownerId = this.foundedBy.get(c.id);
+      if (!ownerId) continue;
+      const owner = this.trader(ownerId);
+      if (!owner) continue;
+      const bal = this.smoothedBalance.get(c.id) ?? 0;
+      const div = exportDividendShare * Math.max(0, bal);
+      if (div > 1e-9) {
+        owner.cash += div;
+        this.submarketIncomeThisTick.push({ ownerId, cityId: c.id, channel: "export", amount: div });
+      }
+    }
+    // Kanal 2: courtage per hub.
+    for (const [hubId, thru] of this.brokerageThroughput) {
+      const ownerId = this.foundedBy.get(hubId);
+      if (!ownerId) continue;
+      const owner = this.trader(ownerId);
+      const pool = this.market(hubId);
+      if (!owner || !pool) continue;
+      let value = 0;
+      for (const g of GOODS) value += thru[g] * pool.prices[g];
+      const fee = brokerageShare * value;
+      if (fee > 1e-9) {
+        owner.cash += fee;
+        this.submarketIncomeThisTick.push({ ownerId, cityId: hubId, channel: "brokerage", amount: fee });
+      }
+    }
+  }
+
+  /** Submarknadsinkomster utbetalda under senaste tick() (för UI-panel; ej del av GameState). */
+  getLastSubmarketIncome(): readonly { ownerId: string; cityId: string; channel: "export" | "brokerage"; amount: number }[] {
+    return this.submarketIncomeThisTick;
+  }
+
+  /**
    * Sätter produktionsskala för en vara i en stad (1 = normal, 0.5 = halverad).
    * Chock-primitiv för scenarier/test:shock. Påverkar inte RNG-sekvensen.
    */
@@ -768,6 +1007,11 @@ export class Engine {
       this.netTradeThisTick = new Map();
       this.recomputeDesiredStock();
     }
+    // 0.8: nollställ tickens courtage-genomströmning + inkomsttelemetri. No-op utan submarkets.
+    if (this.submarkets) {
+      this.brokerageThroughput = new Map();
+      this.submarketIncomeThisTick = [];
+    }
 
     // Autonoma rutter köper vid källan före städernas uppdatering — dräneringen
     // syns i källans pris redan denna tick (no-op när inga rutter finns).
@@ -782,6 +1026,11 @@ export class Engine {
       this.consume(city);
     }
 
+    // 0.8: submarknadernas bufferter jämförs mot målet → överskott/underskott sätts i
+    // transit mot/från hubbens pool. Körs FÖRE prissättning så en importdränering syns
+    // i poolens pris redan denna tick. No-op utan submarkets.
+    if (this.submarkets) this.dispatchSubmarketFlows();
+
     // Svänka (decay) + prissättning är MARKNADS-egenskaper (§8 v0.2). I 1:1-läget
     // backar varje marknad exakt en stad → identisk ordning som den gamla per-stad-
     // loopen (produce→…→consume→decay→updatePrices på samma lager).
@@ -792,10 +1041,14 @@ export class Engine {
 
     this.advanceTransit();
     this.advanceRouteDeliveries();
+    // 0.8: framflytta buffertflöden; vid ankomst bokförs handelssaldot (till hubpris).
+    if (this.submarkets) this.advanceSubmarketFlows();
     this.advanceBuildings();
     // 0.7: tvåmotorstillväxt + tier-lyft körs SIST, efter att tickens handel (dispatch
     // + framkomst) bokförts i handelssaldot. No-op utan dynamics.
     if (this.dynamics) this.updateGrowthAndTiers();
+    // 0.8: tvåkanalsinkomst betalas ut efter att EMA-saldot uppdaterats. No-op utan submarkets.
+    if (this.submarkets) this.applySubmarketIncome();
     this.state.tick += 1;
   }
 
@@ -1049,7 +1302,7 @@ export class Engine {
       if (
         c.population >= popNeeded &&
         surplusTicks >= T.surplusRequired &&
-        c.inventory[tierGood] > T.tierGoodMinStock
+        this.tierGoodStock(c, tierGood) > T.tierGoodMinStock
       ) {
         this.tierByCity.set(c.id, next);
         this.tierUpsThisTick.push({ cityId: c.id, name: c.name, tier: next });
@@ -1072,8 +1325,22 @@ export class Engine {
       populationNeeded: next === "town" ? T.townPopThreshold : T.cityPopThreshold,
       surplusTicks: this.tradeWindowSum.get(c.id) ?? 0,
       surplusNeeded: T.surplusRequired,
-      tierGoodAvailable: c.inventory[tierGood] > T.tierGoodMinStock,
+      tierGoodAvailable: this.tierGoodStock(c, tierGood) > T.tierGoodMinStock,
     };
+  }
+
+  /**
+   * Tier-varans tillgänglighet för tier-lyft (0.7/0.8). Tier-lyft är en MARKNADS-fråga
+   * ("kan staden köpa varan?"), så en submarknad läser hubbens POOL — inte sin egen
+   * buffert (en Village exporterar sin öl och skulle annars aldrig kunna bli Town).
+   * En hub läser sitt eget lager (= poolen). "Fattig storby utan öl = fet Village."
+   */
+  private tierGoodStock(c: CityState, good: Good): number {
+    if (c.role === "sub") {
+      const pool = this.market(c.marketId);
+      if (pool) return pool.inventory[good];
+    }
+    return c.inventory[good];
   }
 
   /** Tier-lyft under senaste tick() (för UI-toast/logg; ej del av GameState). */

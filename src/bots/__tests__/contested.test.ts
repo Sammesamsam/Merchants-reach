@@ -35,12 +35,22 @@ function capitalOf(state: GameState, owner: string) {
   return state.cities.find((c) => c.owner === owner && c.isCapital && c.pos);
 }
 
-/** Omlandets råvaruvärde för ett läge — samma modell som FounderBots förstastads-val. */
+/** Omlandets värde för ett läge — samma modell som FounderBots förstastads-val (0.11):
+ * baspris × faktisk efterfrågan, där en förädlingsbar råvara ärver sin slutvaras värde. */
 function siteValue(seed: number, x: number, y: number): number {
   const config = createMapConfig(seed);
   const map = generateMap(config.seed, config.map!);
   const prof = profileFromHinterland(map, x, y, config.founding!.harvestRadius);
-  return GOODS.reduce((s, g) => s + (prof[g] ?? 0) * config.basePrices[g], 0);
+  const base = config.basePrices;
+  const cpc = config.consumptionPerCapita;
+  const REFINES_TO: Partial<Record<string, keyof typeof base>> = { grain: "beer", ironOre: "tools", wool: "cloth" };
+  const valueOf = (g: keyof typeof base): number => {
+    const directVal = base[g] * Math.max(cpc[g], 0.01);
+    const refined = REFINES_TO[g];
+    const refinedVal = refined ? base[refined] * Math.max(cpc[refined], 0.01) : 0;
+    return Math.max(directVal, refinedVal);
+  };
+  return GOODS.reduce((s, g) => s + (prof[g] ?? 0) * valueOf(g), 0);
 }
 
 /** Grundar ensam och returnerar första-stadens läge (det ostörda toppvalet). */

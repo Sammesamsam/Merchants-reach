@@ -1,0 +1,11 @@
+{
+  // Node-verktygen (scenario-runner, tuning, telemetri-analys). Skilda från
+  // huvud-tsconfig så motorn/UI:t förblir fritt från node-globaler (process,
+  // node:fs). Körs som en egen tsc-projektkontroll i `npm run typecheck`/`build`.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["src/bots/tune.ts", "src/scenario/runner.ts", "src/telemetry/analyze.ts"],
+  "exclude": []
+}

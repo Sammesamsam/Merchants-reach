@@ -24,6 +24,13 @@ export const BUILDING_LABEL: Record<Good, string> = {
   timber: "Skogshygge",
   beer: "Bryggeri",
   tools: "Smedja",
+  fish: "Fiskeläge",
+  stone: "Stenbrott",
+  ironOre: "Gruva",
+  wool: "Fårfarm",
+  salt: "Saltverk",
+  cloth: "Väveri",
+  steel: "Stålverk",
 };
 
 /** Bestämd form + obestämd artikel för korrekt svenska i genererad text. */
@@ -32,6 +39,13 @@ const BUILDING_GRAMMAR: Record<Good, { def: string; article: string }> = {
   timber: { def: "Skogshygget", article: "ditt" },
   beer: { def: "Bryggeriet", article: "ditt" },
   tools: { def: "Smedjan", article: "din" },
+  fish: { def: "Fiskeläget", article: "ditt" },
+  stone: { def: "Stenbrottet", article: "ditt" },
+  ironOre: { def: "Gruvan", article: "din" },
+  wool: { def: "Fårfarmen", article: "din" },
+  salt: { def: "Saltverket", article: "ditt" },
+  cloth: { def: "Väveriet", article: "ditt" },
+  steel: { def: "Stålverket", article: "ditt" },
 };
 
 /** Varans visningsnamn (fristående kopia så telemetrin ej beror på UI-lagret). */
@@ -40,6 +54,13 @@ export const GOOD_LABEL: Record<Good, string> = {
   timber: "Timmer",
   beer: "Öl",
   tools: "Verktyg",
+  fish: "Fisk",
+  stone: "Sten",
+  ironOre: "Järnmalm",
+  wool: "Ull",
+  salt: "Salt",
+  cloth: "Kläde",
+  steel: "Stål",
 };
 
 export interface BuildingStat {

@@ -240,7 +240,10 @@ export class MapController {
   /** Förhandsvisar ett läge med kärnans regler (för UI:t innan köp). */
   previewSite(x: number, y: number, state = this.state): SitePreview {
     const f = this.founding;
-    const cost = f.cost;
+    // Kärnans FAKTISKA (skalade) kostnad för spelarens nästa stad — samma siffra som
+    // debiteras i foundCity. Platt f.cost skulle annars visa "har råd" för ett köp
+    // motorn tyst avvisar (skalkostnaden överstiger kassan) → grundnings-buggen.
+    const cost = this.engine.foundingCostFor(PLAYER_ID);
     const base: SitePreview = {
       x, y,
       inBounds: false, onWater: false, tooClose: false, outOfRange: false,
@@ -302,6 +305,7 @@ export class MapController {
     const before = this.state.cities.length;
     const preview = this.previewSite(x, y);
     if (!preview.valid) return null;
+    const cost = preview.cost; // faktisk debiterad kostnad (skalad) — loggas exakt
     this.engine.applyAction({ type: "foundCity", ownerId: PLAYER_ID, x, y });
     const after = this.state;
     if (after.cities.length <= before) return null; // kärnan avvisade
@@ -309,7 +313,7 @@ export class MapController {
     this.pushLog({
       tick: after.tick,
       kind: "activate",
-      text: `Grundade ${this.cityName(founded.id)} (${x},${y})  −${this.founding.cost}`,
+      text: `Grundade ${this.cityName(founded.id)} (${x},${y})  −${cost}`,
     });
     return founded.id;
   }
@@ -488,7 +492,19 @@ export class MapController {
 
 /** Kort profil-etikett för förhandsvisning: "🌾18 🪵4 🔨0". */
 export function profileLabel(profile: Partial<GoodMap>): string {
-  const icon: Record<Good, string> = { grain: "🌾", timber: "🪵", beer: "🍺", tools: "🔨" };
+  const icon: Record<Good, string> = {
+    grain: "🌾",
+    timber: "🪵",
+    beer: "🍺",
+    tools: "🔨",
+    fish: "🐟",
+    stone: "🪨",
+    ironOre: "⛏️",
+    wool: "🐑",
+    salt: "🧂",
+    cloth: "🧵",
+    steel: "⚙️",
+  };
   // Visa de varor geografin faktiskt ger (grain/timber/tools via noder).
   const shown: Good[] = ["grain", "timber", "tools"];
   return shown.map((g) => `${icon[g]}${Math.round(profile[g] ?? 0)}`).join("  ");

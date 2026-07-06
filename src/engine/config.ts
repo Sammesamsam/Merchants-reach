@@ -30,20 +30,36 @@ import type { GoodMap, SimConfig } from "./types";
  *   Handelsgraf: grain A→B,A→C · timmer C→A,C→B · verktyg C→A · öl B→C
  */
 
-/** Konsumtion per invånare per tick. Timmer/verktyg konsumeras "långsamt överallt". */
+/** Konsumtion per invånare per tick. Timmer/verktyg konsumeras "långsamt överallt".
+ * Nya 0.11-varor är 0 här (classic-läget: inerta) — kartläget sätter egna värden. */
 const CONSUMPTION_PER_CAPITA: GoodMap = {
   grain: 0.1,
   beer: 0.05,
   tools: 0.03,
   timber: 0.1,
+  fish: 0,
+  stone: 0,
+  ironOre: 0,
+  wool: 0,
+  salt: 0,
+  cloth: 0,
+  steel: 0,
 };
 
-/** Baspriser enligt §4. */
+/** Baspriser enligt §4. Nya 0.11-varor har baspris (annars NaN i prisloopen) men är
+ * inerta i classic (0 konsumtion/produktion). Kartläget aktiverar dem. */
 const BASE_PRICES: GoodMap = {
   grain: 10,
   timber: 15,
   beer: 30,
   tools: 50,
+  fish: 12,
+  stone: 8,
+  ironOre: 18,
+  wool: 20,
+  salt: 40,
+  cloth: 45,
+  steel: 60,
 };
 
 export function createDefaultConfig(seed = 1): SimConfig {
@@ -68,7 +84,7 @@ export function createDefaultConfig(seed = 1): SimConfig {
     seasonality: {
       amplitude: 0,
       period: 120,
-      phase: { grain: 0, timber: Math.PI / 2, beer: Math.PI, tools: (3 * Math.PI) / 2 },
+      phase: { grain: 0, timber: Math.PI / 2, beer: Math.PI, tools: (3 * Math.PI) / 2, fish: 0, stone: 0, ironOre: 0, wool: 0, salt: 0, cloth: 0, steel: 0 },
     },
     // Autonoma handelsrutter (M4.5). Inga rutter finns förrän de aktiveras via
     // applyAction; parametrarna nedan styr de autonoma handlarnas beteende.
@@ -97,10 +113,17 @@ export function createDefaultConfig(seed = 1): SimConfig {
         timber: [800, 2000, 5000],
         beer: [1200, 3000, 7500],
         tools: [1500, 4000, 10000],
+        fish: [800, 2000, 5000],
+        stone: [800, 2000, 5000],
+        ironOre: [1000, 2500, 6000],
+        wool: [1000, 2500, 6000],
+        salt: [1500, 4000, 10000],
+        cloth: [1200, 3000, 7500],
+        steel: [1500, 4000, 10000],
       },
       buildTime: 20,
       // Bonus/tick per nivå ≈ halva stadens basvärde för varan (native).
-      effectPerLevel: { grain: 12, timber: 12, beer: 3, tools: 2 },
+      effectPerLevel: { grain: 12, timber: 12, beer: 3, tools: 2, fish: 12, stone: 12, ironOre: 10, wool: 8, salt: 4, cloth: 3, steel: 2 },
       // Städer utan native produktion bygger med halv effekt (komparativa fördelar).
       foreignFactor: 0.5,
       // 50 % av absorberat värde betalas löpande som utdelning till ägaren.
@@ -165,25 +188,39 @@ export function createMapConfig(seed = 1, opts: { sizing?: boolean; dynamics?: b
   // Hex-karta (0.6): parametrar i hex-termer. waterFraction större än 0.4 så
   // kustlinjer/flodmynningar blir vanliga (H4 kräver att vattenlägen faktiskt finns).
   config.map = {
-    width: 44,
-    height: 34,
+    width: 60,
+    height: 46,
     waterFraction: 0.28,
     forestFraction: 0.2,
-    mountainFraction: 0.16,
+    hillsFraction: 0.1,
+    mountainFraction: 0.14,
     resourceDensity: 0.5,
+  };
+  // Kartlägets efterfrågan (0.11): de nya varorna aktiveras här (classic håller dem
+  // inerta). Fisk = mat (alla tiers, som spannmål); kläde/salt = Town, stål = City
+  // (tier-låst i perCapita). Sten = byggmaterial → konsumeras långsamt överallt (som
+  // timmer) så den inte blir död vikt. ironOre/wool konsumeras av förädling → 0.
+  config.consumptionPerCapita = {
+    ...config.consumptionPerCapita,
+    fish: 0.05,
+    stone: 0.04,
+    cloth: 0.04,
+    salt: 0.02,
+    steel: 0.02,
   };
   // Storleksformel + garanterade startlägen (0.6, §12 punkt 4). Kartytan ≈
   // baseArea + perPlayerArea × spelarantal; generatorn regenererar på nästa seed
   // tills sanity-golvet (N dugliga lägen/spelare, rimlig topp/median-spridning) nås.
-  // baseArea = det beprövade engrundar-området (~44×34): en ensam grundare ska ha
-  // gott om plats för tre komplementära städer; fler spelare växer kartan därifrån.
+  // baseArea = det beprövade engrundar-området (~60×46): en ensam grundare ska ha
+  // gott om plats för en huvudstad + en eller två submarknader som fångar in mer
+  // resurser; fler spelare växer kartan därifrån.
   // opts.sizing === false → hoppa över formeln och använd den FASTA kartan (config.map)
   // direkt. De platsvals-tester som ärvts från 0.4/0.5 (geography, contested) vill ha
   // EN fast karta oberoende av spelarantal — storleksformeln (0.6) har egna tester.
   if (opts.sizing !== false) {
     config.mapSizing = {
-      baseArea: 1236,
-      perPlayerArea: 260,
+      baseArea: 2400,
+      perPlayerArea: 480,
       guaranteedStartsPerPlayer: 2,
       minStartScore: 120,
       maxScoreRatio: 8,

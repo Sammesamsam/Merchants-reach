@@ -16,6 +16,7 @@ const PARAMS: MapGenParams = {
   height: 30,
   waterFraction: 0.12,
   forestFraction: 0.22,
+  hillsFraction: 0.1,
   mountainFraction: 0.18,
   resourceDensity: 0.5,
 };
@@ -37,16 +38,20 @@ describe("0.4 — test:mapgen (deterministisk, sund resursfördelning)", () => {
     for (const seed of [1, 2, 3, 7, 42]) {
       const map = generateMap(seed, PARAMS);
       const counts = countResources(map);
+      // Grundpelarna ska alltid finnas; berg-råvarorna (ironOre/stone) och får (wool)
+      // också. Salt är avsiktligt sällsynt → inte garanterat per seed.
       expect(counts.grain).toBeGreaterThan(0);
       expect(counts.timber).toBeGreaterThan(0);
-      expect(counts.ore).toBeGreaterThan(0);
+      expect(counts.ironOre).toBeGreaterThan(0);
+      expect(counts.stone).toBeGreaterThan(0);
+      expect(counts.wool).toBeGreaterThan(0);
     }
   });
 
   it("kartan har rätt dimensioner och giltig terräng", () => {
     const map = generateMap(1, PARAMS);
     expect(map.tiles).toHaveLength(PARAMS.width * PARAMS.height);
-    const valid = new Set(["plain", "forest", "mountain", "water"]);
+    const valid = new Set(["plain", "forest", "hills", "mountain", "water"]);
     expect(map.tiles.every((t) => valid.has(t.terrain))).toBe(true);
   });
 

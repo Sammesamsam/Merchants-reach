@@ -20,17 +20,24 @@ import { Rng } from "./rng";
 import type { Good, GoodMap } from "./types";
 import type { SimConfig } from "./types";
 
-/** Terrängtyper. Vatten (hav) är barriär; sjöfart som vara väntar (utanför scope). */
-export type Terrain = "plain" | "forest" | "mountain" | "water";
+/** Terrängtyper. Vatten (hav) är barriär; sjöfart som vara väntar (utanför scope).
+ * Kullar (hills) är fristående blobbar (inte bara bård runt berg): måttlig malm/sten + får. */
+export type Terrain = "plain" | "forest" | "hills" | "mountain" | "water";
 
-/** Råvarunoder. Malm (ore) föder verktygssmide → tools i produktionsprofilen. */
-export type Resource = "grain" | "timber" | "ore";
+/**
+ * Råvarunoder (0.11 "Resurserna"). Berg ger `ironOre`/`stone` (RÅvaror) — INTE färdiga
+ * verktyg (berg-buggen fixad). `tools` blir ett förädlat steg längre fram.
+ * Får (`wool`) ger både ull och stapelmat (§3).
+ */
+export type Resource = "grain" | "fish" | "timber" | "stone" | "ironOre" | "wool" | "salt";
 
 /** En hex på kartan. */
 export interface Tile {
   terrain: Terrain;
   /** Resursnod på hexen, annars null. */
   resource: Resource | null;
+  /** Rikedom (yield-multiplikator) för noden: 0 om ingen nod, annars ≈ 0.4/1.0/2.0. */
+  richness: number;
   /** Höjdvärde 0..1 (genereringsartefakt; bär hav/berg/floder). */
   elevation: number;
   /** Landhex som gränsar till hav → billig sjötransport ut. */
@@ -56,26 +63,85 @@ export interface MapGenParams {
   waterFraction: number;
   /** Andel av alla hexar som blir skog (blobbar på land → timmerkluster). */
   forestFraction: number;
-  /** Andel av alla hexar som blir berg (blobbar på land → malmkluster). */
+  /** Andel av alla hexar som blir kullar (fristående blobbar → måttlig malm/sten + får). */
+  hillsFraction: number;
+  /** Andel av alla hexar som blir berg (blobbar på land → rika malm-/stenkluster). */
   mountainFraction: number;
   /** Sannolikhet att en resurskompatibel hex bär en resursnod. */
   resourceDensity: number;
 }
 
-/** Fast avkastning per resursnod och tick (grov balans, tuna ej). */
-export const RESOURCE_YIELD: Record<Resource, { good: Good; amount: number }> = {
-  grain: { good: "grain", amount: 6 },
-  timber: { good: "timber", amount: 4 },
-  ore: { good: "tools", amount: 3 },
+/** Rikedomsband (yield-multiplikator). Berg = rika, stora noder; skog/gräsland = magra
+ * enstaka bumlingar; salt = sällsynt men rikt (§3). */
+export const RICHNESS = { mager: 0.4, normal: 1.0, rik: 2.0 } as const;
+
+/**
+ * Avkastning per resursnod och tick vid richness=1 (grov balans, tuna ej). En nod kan
+ * ge ett BUNT av varor — fårnoden ger både ull och stapelmat (§3). Multipliceras med
+ * `Tile.richness` i produktionsprofilen. Berg ger `ironOre`/`stone` (råvaror), inte tools.
+ */
+export const RESOURCE_YIELD: Record<Resource, Partial<GoodMap>> = {
+  grain: { grain: 6 },
+  fish: { fish: 5 },
+  timber: { timber: 4 },
+  stone: { stone: 4 },
+  ironOre: { ironOre: 3 },
+  wool: { wool: 3, grain: 2 },
+  salt: { salt: 2 },
 };
 
-/** Vilken resurs en terrängtyp kan bära (vatten: ingen). */
-const TERRAIN_RESOURCE: Record<Terrain, Resource | null> = {
-  plain: "grain",
-  forest: "timber",
-  mountain: "ore",
-  water: null,
+/** En resursmöjlighet på en terräng: resurs, relativ vikt och rikedomsband. */
+interface ResourceOption {
+  resource: Resource;
+  weight: number;
+  richness: number;
+}
+
+/**
+ * Viktad resurstabell per terräng (ersätter 1:1-mappningen). Berg = rik malm/sten;
+ * kullar = måttlig malm/sten + får; skog = timmer + enstaka mager sten; gräsland =
+ * spannmål + får + enstaka mager sten. Salt är sällsynt men rikt. Fisk läggs på
+ * kusthexar separat (COAST_RESOURCE).
+ */
+const TERRAIN_RESOURCES: Record<Terrain, ResourceOption[]> = {
+  plain: [
+    { resource: "grain", weight: 6, richness: RICHNESS.normal },
+    { resource: "wool", weight: 2, richness: RICHNESS.normal },
+    { resource: "stone", weight: 1, richness: RICHNESS.mager },
+    { resource: "salt", weight: 0.3, richness: RICHNESS.rik },
+  ],
+  forest: [
+    { resource: "timber", weight: 7, richness: RICHNESS.normal },
+    { resource: "stone", weight: 1, richness: RICHNESS.mager },
+  ],
+  hills: [
+    { resource: "ironOre", weight: 3, richness: RICHNESS.normal },
+    { resource: "stone", weight: 3, richness: RICHNESS.normal },
+    { resource: "wool", weight: 2, richness: RICHNESS.normal },
+  ],
+  mountain: [
+    { resource: "ironOre", weight: 4, richness: RICHNESS.rik },
+    { resource: "stone", weight: 3, richness: RICHNESS.rik },
+    { resource: "salt", weight: 0.3, richness: RICHNESS.rik },
+  ],
+  water: [],
 };
+
+/** Kustnära resurs (fiske) — läggs på kusthexar oavsett landterräng. */
+const COAST_RESOURCE: ResourceOption = { resource: "fish", weight: 5, richness: RICHNESS.normal };
+
+/** Väljer en resursmöjlighet viktat ur listan. Förbrukar exakt ett rng.next()-anrop. */
+function pickResource(options: ResourceOption[], rng: Rng): ResourceOption | null {
+  if (options.length === 0) return null;
+  let total = 0;
+  for (const o of options) total += o.weight;
+  let roll = rng.next() * total;
+  for (const o of options) {
+    roll -= o.weight;
+    if (roll <= 0) return o;
+  }
+  return options[options.length - 1];
+}
 
 /** De sex axial-grannriktningarna för en hex (q, r). */
 const HEX_DIRS: ReadonlyArray<readonly [number, number]> = [
@@ -341,7 +407,7 @@ function markIslands(map: { width: number; height: number }, water: boolean[]): 
  * öar → terräng (berg ur höjd, skog ur blobbar) → resurser i kluster.
  */
 export function generateMap(seed: number, params: MapGenParams): GameMap {
-  const { width, height, waterFraction, forestFraction, mountainFraction, resourceDensity } = params;
+  const { width, height, waterFraction, forestFraction, hillsFraction, mountainFraction, resourceDensity } = params;
   const rng = new Rng(seed);
   const map = { width, height };
   const total = width * height;
@@ -395,19 +461,33 @@ export function generateMap(seed: number, params: MapGenParams): GameMap {
     const per = Math.max(1, Math.floor(cells / blobCount));
     for (let b = 0; b < blobCount; b++) growBlob(terrain, water, map, rng, kind, per);
   };
-  // Berg först, sedan skog (skog vinner överlapp → mer timmer, som 0.4).
-  seedBlobs("mountain", mountainFraction, 4);
-  seedBlobs("forest", forestFraction, 5);
+  // Berg först, sedan kullar (fristående), sedan skog (skog vinner överlapp → mer timmer).
+  // Blob-ANTALET skalar med kartytan (~1 uppsättning per 1500 hexar) så större kartor
+  // får FLER kluster, inte bara större — resurstätheten känns lika (§5).
+  const areaScale = Math.max(1, Math.round(total / 1500));
+  seedBlobs("mountain", mountainFraction, 4 * areaScale);
+  seedBlobs("hills", hillsFraction, 4 * areaScale);
+  seedBlobs("forest", forestFraction, 5 * areaScale);
 
-  // 6. Resurser: terrängkompatibla hexar bär noder med resourceDensity sannolikhet.
+  // 6. Resurser: viktad resurstabell per terräng (+ fisk på kust). resourceDensity
+  // grindar om hexen bär en nod alls; pickResource väljer resurs+rikedom viktat.
   const tiles: Tile[] = new Array(total);
   for (let i = 0; i < total; i++) {
     const t = terrain[i];
-    const candidate = TERRAIN_RESOURCE[t];
-    const resource = candidate && rng.next() < resourceDensity ? candidate : null;
+    const options = coast[i] ? [...TERRAIN_RESOURCES[t], COAST_RESOURCE] : TERRAIN_RESOURCES[t];
+    let resource: Resource | null = null;
+    let richness = 0;
+    if (options.length > 0 && rng.next() < resourceDensity) {
+      const pick = pickResource(options, rng);
+      if (pick) {
+        resource = pick.resource;
+        richness = pick.richness;
+      }
+    }
     tiles[i] = {
       terrain: t,
       resource,
+      richness,
       elevation: elev[i],
       coast: coast[i],
       river: river[i],
@@ -442,10 +522,12 @@ export function profileFromHinterland(map: GameMap, q: number, r: number, harves
   for (let tr = minR; tr <= maxR; tr++) {
     for (let tq = minQ; tq <= maxQ; tq++) {
       if (hexDistance(q, r, tq, tr) > R) continue;
-      const res = map.tiles[idx(map.width, tq, tr)].resource;
-      if (!res) continue;
-      const { good, amount } = RESOURCE_YIELD[res];
-      profile[good] = (profile[good] ?? 0) + amount;
+      const tile = map.tiles[idx(map.width, tq, tr)];
+      if (!tile.resource) continue;
+      const bundle = RESOURCE_YIELD[tile.resource];
+      for (const g of Object.keys(bundle) as Good[]) {
+        profile[g] = (profile[g] ?? 0) + (bundle[g] ?? 0) * tile.richness;
+      }
     }
   }
   return profile;
@@ -453,7 +535,7 @@ export function profileFromHinterland(map: GameMap, q: number, r: number, harves
 
 /** Räknar resursnoder per typ (för mapgen-sanity och UI-förhandsvisning). */
 export function countResources(map: GameMap): Record<Resource, number> {
-  const counts: Record<Resource, number> = { grain: 0, timber: 0, ore: 0 };
+  const counts: Record<Resource, number> = { grain: 0, fish: 0, timber: 0, stone: 0, ironOre: 0, wool: 0, salt: 0 };
   for (const t of map.tiles) if (t.resource) counts[t.resource]++;
   return counts;
 }

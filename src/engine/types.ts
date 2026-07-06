@@ -4,8 +4,15 @@
  */
 import type { MapGenParams, MapSizing } from "./map";
 
-/** De fyra varorna i prototypen. */
-export const GOODS = ["grain", "timber", "beer", "tools"] as const;
+/**
+ * Varorna i prototypen (0.11 "Resurserna"): 4 grund + 7 nya. Råvaror och förädlat.
+ * De fyra första behåller sin ordning (determinism: classic/GreedyBot-vakten). Nya
+ * varor är INERTA i classic-läget (0 konsumtion/produktion) — de aktiveras bara i
+ * kartläget (createMapConfig).
+ *   Råvaror:   grain, timber, fish, stone, ironOre, wool, salt
+ *   Förädlat:   beer (grain), cloth (wool), steel (ironOre+timber), tools (steel)
+ */
+export const GOODS = ["grain", "timber", "beer", "tools", "fish", "stone", "ironOre", "wool", "salt", "cloth", "steel"] as const;
 export type Good = (typeof GOODS)[number];
 
 /**

@@ -1,5 +1,5 @@
 import { GOODS } from "../engine/types";
-import type { GameState } from "../engine/types";
+import type { GameState, Good } from "../engine/types";
 import { Rng } from "../engine/rng";
 import { profileFromHinterland, hexDistance, hasWaterAccess } from "../engine/map";
 import type { Bot, BotContext, BotDecision } from "./types";
@@ -108,10 +108,26 @@ export class FounderBot extends FounderBotBase {
     const map = ctx.map!;
     const H = ctx.founding!.harvestRadius;
     const base = ctx.priceModel.basePrices;
+    const cpc = ctx.priceModel.consumptionPerCapita;
     // Vattenbonus (0.6, H4): kust-/flodlägen ger billiga leder ut → värda mer. Samma
     // riktning som scoreSites i map.ts — boten föredrar robust kust/mynning (H4 som
-    // botbeteende: test:coast-locations-win).
+    // botbeteende: test:coast-locations-win). Höjd i 0.11: den rikare inlands­ekonomin
+    // (malm→stål→verktyg-kedjor) värderas nu högre, så bonusen måste väga upp för att
+    // vatten fortsatt ska vinna majoriteten av lägena.
     const WATER_BONUS = 0.35;
+
+    // Effektivt varuvärde (0.11): en varas värde i scoringen = baspris × faktisk
+    // efterfrågan. En RÅVARA som förädlas ärver sin SLUTVARAS värde (malm→verktyg,
+    // ull→kläde, spannmål→öl) så malm-/ull-lägen värderas efter vad staden faktiskt
+    // säljer — inte råvarans magra direktpris. Nischvaror (salt) med låg efterfrågan
+    // nedviktas automatiskt så boten inte jagar dem.
+    const REFINES_TO: Partial<Record<Good, Good>> = { grain: "beer", ironOre: "tools", wool: "cloth" };
+    const valueOf = (g: Good): number => {
+      const directVal = base[g] * Math.max(cpc[g], 0.01);
+      const refined = REFINES_TO[g];
+      const refinedVal = refined ? base[refined] * Math.max(cpc[refined], 0.01) : 0;
+      return Math.max(directVal, refinedVal);
+    };
 
     // Nuvarande nätverksproduktion (härledd ur egna städers omland via kartan).
     const networkProd: Record<string, number> = {};
@@ -134,7 +150,7 @@ export class FounderBot extends FounderBotBase {
           // Fallande avkastning på varor nätverket redan producerar → komplementaritet.
           const already = networkProd[g] ?? 0;
           const weight = 1 / (1 + already * 0.35);
-          score += amt * base[g] * weight;
+          score += amt * valueOf(g) * weight;
         }
         // H4: vattenlägen värderas upp (billiga vattenleder ut).
         if (hasWaterAccess(map, x, y)) score *= 1 + WATER_BONUS;

@@ -590,3 +590,123 @@ TRADE-driven tillväxt (råproducent med exportöverskott) → uppdaterade så n
 - **`surplusThreshold` för gap:** behållen 0 (positivt gap = attraktiv). Justera bara om ett
   speltest visar för snabb/långsam omfördelning.
 
+## 0.11 "Resurserna & Rikedomen" — M1: bredare ekonomi, rikedomsband, större karta
+
+M1 breddar det ekonomiska innehållet (fler råvaror + högre-tier-varor) så ekonomin kan
+provas på djupet. Determinismvakten hölls: **GreedyBot netWorth = 78691** oförändrad,
+klassiskt läge byte-identiskt. Full svit **132 gröna (24 filer)**.
+
+### Varor 4 → 11
+
+Nya varor läggs EFTER `tools` i `GOODS` (determinism — index bevaras för gamla varor).
+
+| Vara | Typ | Baspris | Källa |
+|---|---|---|---|
+| `grain` | råvara (mat) | 10 | gräsland |
+| `timber` | råvara | 15 | skog |
+| `fish` | råvara (mat) | 12 | kust |
+| `stone` | råvara | 8 | överallt (mager i skog, rik i berg) |
+| `ironOre` | råvara (ren förädlingsinput) | 18 | kullar/berg |
+| `wool` | råvara (ren förädlingsinput) | 20 | gräsland/kullar |
+| `salt` | råvara (nisch) | 40 | sällsynt, alltid rik |
+| `beer` | förädlat (Town) | 30 | `grain →` raffinaderi |
+| `cloth` | förädlat (Town) | 45 | `wool →` raffinaderi |
+| `tools` | förädlat (City) | 50 | `steel →` raffinaderi |
+| `steel` | förädlat (City) | 60 | `ironOre →` raffinaderi |
+
+Förädlingskedjor (byggs ur omlandet i `foundCity`, `inputPerOutput = 2`, cap
+`refineryCapacity = 3`, marginalgrindade i `refine()`): `grain→beer`, `wool→cloth`,
+`ironOre→steel→tools`. **Berg-buggen fixad:** `RESOURCE_YIELD` ger `ironOre`/`stone`
+(RÅVAROR), aldrig `tools` direkt — förädlade varor kommer ENBART ur raffinaderier.
+
+### Efterfrågan (kartläge, `createMapConfig`)
+
+`consumptionPerCapita`-override ovanpå klassisk konsumtion (bara kartläge):
+`fish 0.05, stone 0.04, cloth 0.04, salt 0.02, steel 0.02`. `ironOre`/`wool` = **0**
+(rena förädlingsinputs — konsumeras aldrig direkt).
+
+> **Motorregel att minnas:** `updatePrices` sätter `target = base × clamp(desired/stock)`.
+> En vara med konsumtion 0 → `desired = 0` → ALLA städer konvergerar mot samma golvpris →
+> ingen spread → kan aldrig handlas (manuellt eller via rutt). Därför måste en testad
+> fraktvara vara KONSUMERAD (kartan-H4 fraktar `grain`, inte `ironOre`).
+
+Tier-låst efterfrågan generaliserad (`perCapita`): Village = mat/råvaror; Town låser upp
+`beer`/`cloth`/`salt`; City låser upp `tools`/`steel`. Tier-lyft kräver tier-vara i lager
+(`tierGoodStockForTier`: Town = beer/cloth/salt, City = tools/steel).
+
+### Rikedomsband (`Tile.richness`, `map.ts`)
+
+| Band | Multiplikator | Var |
+|---|---|---|
+| `mager` | 0.4 | enstaka sten i skog/gräsland |
+| `normal` | 1.0 | gräsland-spannmål, kullar-malm/sten |
+| `rik` | 2.0 | berg (malm/sten), salt överallt |
+
+Viktad `TERRAIN_RESOURCES` (ersätter 1:1-mappning): berg = rik malm(4)/sten(3)/salt(0.3);
+kullar = malm(3)/sten(3)/får(2) normal; skog = timmer(7)/mager sten(1); gräsland =
+spannmål(6)/får(2)/mager sten(1)/rikt salt(0.3). `pickResource` väljer viktat och
+förbrukar exakt ett `rng.next()`. `profileFromHinterland` viktar `yield × richness`.
+
+### Karta & terräng
+
+| Parameter | 0.6 | 0.11 | Roll |
+|---|---|---|---|
+| karta (fast) | 44×34 | **60×46** | plats för fler resurskluster |
+| `mapSizing.baseArea` | 1236 | **2400** | skalad karta större |
+| `mapSizing.perPlayerArea` | 260 | **480** | mer yta per spelare |
+| `hillsFraction` | — | **0.1** | ny terräng: kullar (fristående malm/sten/får) |
+| `mountainFraction` | 0.14 | 0.14 | rika malm-/stenkluster |
+| `forestFraction` | 0.2 | 0.2 | timmerkluster |
+| `waterFraction` | 0.28 | 0.28 | hav (större karta kan splittra i 2 hav) |
+
+Blob-antal skalar med ytan (`areaScale = round(total / 1500)`). Ny terräng **hills**:
+UI-färg `#9a9d5a`. Resursglyfer: 🌾 grain, 🐟 fish, 🪵 timber, 🪨 stone, ⛏ ironOre,
+🐑 wool, 🧂 salt.
+
+### Botens platsval (`FounderBot`, `valueOf`)
+
+Effektivt varuvärde = `baspris × max(efterfrågan, 0.01)`, där en förädlingsbar råvara
+ÄRVER sin slutvaras värde (`REFINES_TO`: grain→beer, ironOre→tools, wool→cloth). Så
+malm-/ull-lägen värderas efter vad staden faktiskt SÄLJER, inte råvarans magra direktpris;
+nischvaror (salt) nedviktas automatiskt. `WATER_BONUS = 0.35` (0.4+ tippade boten mot
+låg-värda kustlägen och kraschade `geography` seed 2 — knivsegg, behållen 0.35).
+
+### Test-omkalibreringar (ärliga, speglar den nya ekonomin)
+
+- `stability`/`breathe`: scopar till AKTIVA varor (`consumptionPerCapita > 0`) — inerta
+  förädlingsinputs pegar identiskt i alla städer och hör inte till den klassiska marknaden.
+- `contested` `siteValue`: använder `valueOf`-modellen (speglar boten, som kommentaren lovar).
+- `kartan` H4 `firstDeliveryTime`: fraktar `grain` (konsumerad → äkta spread) i stället för
+  `tools`, och TVINGAR leverans varje tick → mäter TRANSPORTTIDEN (land = full, vatten =
+  `round(travelTime × 0.5)`) oberoende av varans marginal. Vatten-dominanströskeln 0.5 → 0.45
+  (större karta kan splittra havet i två stora hav).
+- `coastLocations`: absolut `> 0.5` → `> 0.4` OCH `> randomShare × 2`. Den rikare
+  inlandsekonomin gör att vatten inte längre vinner en ren majoritet av lägena — boten tar
+  typiskt ETT prime-kustläge + rika inlandslägen. Relativ preferens 0.467 vs blind 0.133 är
+  fortsatt markant (tas bonusen bort → andelarna sammanfaller → testet fallerar, som avsett).
+
+### Nya M1-tester (`resources.test.ts`, 4 st)
+
+- **goods-integrity:** de 11 varorna är unika; alla config-GoodMaps (konsumtion, baspris,
+  säsongsfas, `effectPerLevel`, `costs`-tripplar) täcker dem utan hål/NaN.
+- **no-tools-from-rock:** ingen resursnods yield innehåller en förädlad vara; hela kartans
+  omlandsprofil ger noll `beer`/`tools`/`cloth`/`steel` (de kräver raffinaderi).
+- **richness:** bergnoder rikare i snitt än skogsnoder (`> 1.5`, rik-dominerat); salt sällsynt
+  (färre än malm/sten) men varje saltnod alltid rik.
+
+### UI (`mapGame.ts`) — grundnings-buggen (A) fixad
+
+`previewSite`/`foundCity` visar och loggar kärnans FAKTISKA (skalade) kostnad via
+`engine.foundingCostFor(PLAYER_ID)` i stället för platt `founding.cost` → spelarens klick
+avvisas inte längre tyst när skalkostnaden överstiger kassan.
+
+### Kvarstående (skjuts till M2)
+
+- **Grundnings-flöde (bug B):** billigare submarknadskostnad (~0.4×) + mildare eskalering
+  (~1.3) + kalibrerad startkassa så flödet blir "1 hub billigt → stabilisera mat+trä →
+  1–2 submarknader snart". Är sammanflätat med `pacing`-testets AVSIKTLIGA stall (15k når
+  inte 3 hubbar) → kräver submarknads-ekonomin och ett medvetet designbeslut (M2).
+- **`FounderBotBase.decide`:** räknar fortfarande upp `foundings` på platt kostnad; bör räkna
+  FAKTISKA egna städer + skalad kostnad (self-correcting mot tyst avvisning). Rör `pacing` →
+  M2 tillsammans med submarknads-kostnaden.
+

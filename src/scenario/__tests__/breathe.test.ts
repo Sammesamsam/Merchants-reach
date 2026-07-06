@@ -17,6 +17,7 @@ function avgTailCV(noise: number): number {
   const cvs: number[] = [];
   for (const c of config.cities) {
     for (const g of GOODS) {
+      if (config.consumptionPerCapita[g] <= 0) continue; // hoppa inerta varor (0.11)
       cvs.push(cv(priceSeries(log, c.id, g).slice(-1000)));
     }
   }

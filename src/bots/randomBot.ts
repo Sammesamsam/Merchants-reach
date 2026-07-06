@@ -1,5 +1,5 @@
 import { GOODS } from "../engine/types";
-import type { Action, GameState, Good } from "../engine/types";
+import type { GameState, Good } from "../engine/types";
 import { Rng } from "../engine/rng";
 import type { Bot, BotContext, BotDecision } from "./types";
 

@@ -26,9 +26,18 @@ const TERRAIN_COLOR: Record<Terrain, string> = {
   water: "#27506b",
   plain: "#a9bd63",
   forest: "#3f6f33",
+  hills: "#9a9d5a",
   mountain: "#8a8792",
 };
-const RESOURCE_GLYPH: Record<Resource, string> = { grain: "🌾", timber: "🪵", ore: "⛏" };
+const RESOURCE_GLYPH: Record<Resource, string> = {
+  grain: "🌾",
+  fish: "🐟",
+  timber: "🪵",
+  stone: "🪨",
+  ironOre: "⛏",
+  wool: "🐑",
+  salt: "🧂",
+};
 
 /** Tier-badge (0.7): visuell progression Village → Town → City ovanför staden. */
 const TIER_GLYPH: Record<CityTier, string> = { village: "🏠", town: "🏘️", city: "🏛️" };

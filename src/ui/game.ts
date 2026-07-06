@@ -324,11 +324,35 @@ export class GameController {
 }
 
 export function goodLabel(g: Good): string {
-  return { grain: "Spannmål", timber: "Timmer", beer: "Öl", tools: "Verktyg" }[g];
+  return {
+    grain: "Spannmål",
+    timber: "Timmer",
+    beer: "Öl",
+    tools: "Verktyg",
+    fish: "Fisk",
+    stone: "Sten",
+    ironOre: "Järnmalm",
+    wool: "Ull",
+    salt: "Salt",
+    cloth: "Kläde",
+    steel: "Stål",
+  }[g];
 }
 
 export function goodIcon(g: Good): string {
-  return { grain: "🌾", timber: "🪵", beer: "🍺", tools: "🔨" }[g];
+  return {
+    grain: "🌾",
+    timber: "🪵",
+    beer: "🍺",
+    tools: "🔨",
+    fish: "🐟",
+    stone: "🪨",
+    ironOre: "⛏️",
+    wool: "🐑",
+    salt: "🧂",
+    cloth: "🧵",
+    steel: "⚙️",
+  }[g];
 }
 
 export function money(n: number, signed = false): string {

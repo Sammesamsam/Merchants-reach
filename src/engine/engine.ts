@@ -34,7 +34,7 @@ interface DeliveryPlan {
 
 /** Skapar en full GoodMap med 0 för varje vara. */
 function emptyGoods(): GoodMap {
-  return { grain: 0, timber: 0, beer: 0, tools: 0 };
+  return { grain: 0, timber: 0, beer: 0, tools: 0, fish: 0, stone: 0, ironOre: 0, wool: 0, salt: 0, cloth: 0, steel: 0 };
 }
 
 /** Fyller ut en partiell varukarta till en full GoodMap. */
@@ -400,15 +400,10 @@ export class Engine {
     if (!map || !founding) return;
     const owner = this.trader(ownerId);
     if (!owner) return;
-    // Skalande stadskostnad (0.7 "Tempo"): den n:te egna staden kostar mer. Räknar
-    // ägarens BEFINTLIGA städer först (behövs även för räckviddskollen nedan). Platt
-    // kostnad i testMode (costScaleFactor vilande) → 0.4/0.5-tester oförändrade.
-    const ownCityCountPre = this.state.cities.reduce(
-      (n, c) => n + (c.pos && this.foundedBy.get(c.id) === ownerId ? 1 : 0),
-      0,
-    );
-    const scaleFactor = this.dynamics ? (founding.costScaleFactor ?? 1) : 1;
-    const cost = founding.cost * Math.pow(scaleFactor, ownCityCountPre);
+    // Skalande stadskostnad (0.7 "Tempo"): den n:te egna staden kostar mer. Delad
+    // beräkning (foundingCostFor) så UI/preview/botar ser SAMMA kostnad → spelaren
+    // avvisas aldrig tyst (grundnings-buggen). Platt i testMode (0.4/0.5-tester).
+    const cost = this.foundingCostFor(ownerId);
     if (cost > owner.cash) return;
     // Rutan måste ligga på kartan och inte vara vatten.
     if (x < 0 || y < 0 || x >= map.width || y >= map.height) return;
@@ -443,18 +438,43 @@ export class Engine {
     owner.cash -= cost;
     const id = `founded-${this.state.cities.length}-${x}-${y}`;
     const profile = profileFromHinterland(map, x, y, founding.harvestRadius);
+    // Förädlingskedjor efter omlandet (0.11): spannmål→öl, ull→kläde, malm→stål→verktyg.
+    // Varje steg är marginalgrindat i refine() → kedjan självbegränsas. Geografin (vilka
+    // råvaror omlandet ger) avgör vilka förädlade varor staden kan producera.
+    const cap = founding.refineryCapacity;
+    const refineries: CityConfig["refineries"] = [];
+    if ((profile.grain ?? 0) > 0) refineries.push({ input: "grain", output: "beer", inputPerOutput: 2, capacityPerTick: cap });
+    if ((profile.wool ?? 0) > 0) refineries.push({ input: "wool", output: "cloth", inputPerOutput: 2, capacityPerTick: cap });
+    if ((profile.ironOre ?? 0) > 0) {
+      refineries.push({ input: "ironOre", output: "steel", inputPerOutput: 2, capacityPerTick: cap });
+      refineries.push({ input: "steel", output: "tools", inputPerOutput: 2, capacityPerTick: cap });
+    }
     const cfg: CityConfig = {
       id,
       name: id,
       population: founding.startPopulation,
       production: profile,
-      // Varje grundad stad kan förädla eget spannmål till öl (öl blir en knapphet
-      // där spannmål saknas → geografin driver ölhandeln automatiskt).
-      refineries: [{ input: "grain", output: "beer", inputPerOutput: 2, capacityPerTick: founding.refineryCapacity }],
+      refineries,
       startInventory: founding.startInventory,
       pos: { x, y },
     };
     this.registerCity(cfg, ownerId);
+  }
+
+  /**
+   * Skalad grundningskostnad för ägarens NÄSTA stad. Delas av UI/preview/botar (samma
+   * siffra överallt) så en klick/beslut aldrig avvisas TYST på fel kostnad. Platt i
+   * testMode (costScaleFactor vilande → 0.4/0.5-platsvalstester oförändrade).
+   */
+  foundingCostFor(ownerId: string): number {
+    const founding = this.config.founding;
+    if (!founding) return Infinity;
+    const ownCityCount = this.state.cities.reduce(
+      (n, c) => n + (c.pos && this.foundedBy.get(c.id) === ownerId ? 1 : 0),
+      0,
+    );
+    const scaleFactor = this.dynamics ? (founding.costScaleFactor ?? 1) : 1;
+    return founding.cost * Math.pow(scaleFactor, ownCityCount);
   }
 
 
@@ -1274,9 +1294,11 @@ export class Engine {
     const base = this.config.consumptionPerCapita[g];
     if (!this.dynamics) return base;
     const tier = this.tierByCity.get(cityId) ?? "village";
-    if (g === "beer") return tier === "village" ? 0 : base;
-    if (g === "tools") return tier === "city" ? base : 0;
-    return base; // spannmål + timmer: bas-pops på alla tiers
+    // Tier-låst efterfrågan (0.11 §7): Town låser upp öl/kläde/salt, City låser upp
+    // verktyg/stål. Village-stapel (spannmål/timmer/fisk + råvaror med bas 0) alltid.
+    if (g === "beer" || g === "cloth" || g === "salt") return tier === "village" ? 0 : base;
+    if (g === "tools" || g === "steel") return tier === "city" ? base : 0;
+    return base;
   }
 
   /** Sänka: en andel av lagret försvinner varje tick (spoilage/förslitning). */
@@ -1421,12 +1443,11 @@ export class Engine {
       const next: CityTier | null = tier === "village" ? "town" : tier === "town" ? "city" : null;
       if (!next) continue;
       const popNeeded = next === "town" ? T.townPopThreshold : T.cityPopThreshold;
-      const tierGood: Good = next === "town" ? "beer" : "tools";
       const surplusTicks = this.tradeWindowSum.get(c.id) ?? 0;
       if (
         c.population >= popNeeded &&
         surplusTicks >= T.surplusRequired &&
-        this.tierGoodStock(c, tierGood) > T.tierGoodMinStock
+        this.tierGoodStockForTier(c, next) > T.tierGoodMinStock
       ) {
         this.tierByCity.set(c.id, next);
         this.tierUpsThisTick.push({ cityId: c.id, name: c.name, tier: next });
@@ -1451,14 +1472,14 @@ export class Engine {
     if (!next) {
       return { nextTier: null, population: c.population, populationNeeded: 0, surplusTicks: 0, surplusNeeded: 0, tierGoodAvailable: true };
     }
-    const tierGood: Good = next === "town" ? "beer" : "tools";
+    const tierGood = next; // tier-varugrupp (Town: öl/kläde/salt, City: verktyg/stål)
     return {
       nextTier: next,
       population: c.population,
       populationNeeded: next === "town" ? T.townPopThreshold : T.cityPopThreshold,
       surplusTicks: this.tradeWindowSum.get(c.id) ?? 0,
       surplusNeeded: T.surplusRequired,
-      tierGoodAvailable: this.tierGoodStock(c, tierGood) > T.tierGoodMinStock,
+      tierGoodAvailable: this.tierGoodStockForTier(c, tierGood) > T.tierGoodMinStock,
     };
   }
 
@@ -1474,6 +1495,15 @@ export class Engine {
       if (pool) return pool.inventory[good];
     }
     return c.inventory[good];
+  }
+
+  /** Bästa tillgängliga tier-vara för ett lyft (0.11 §7): Town = öl/kläde/salt,
+   * City = verktyg/stål. Staden behöver EN av gruppens varor i lager för att lyftas. */
+  private tierGoodStockForTier(c: CityState, tier: CityTier): number {
+    const goods: Good[] = tier === "town" ? ["beer", "cloth", "salt"] : ["tools", "steel"];
+    let best = 0;
+    for (const g of goods) best = Math.max(best, this.tierGoodStock(c, g));
+    return best;
   }
 
   /** Tier-lyft under senaste tick() (för UI-toast/logg; ej del av GameState). */

@@ -6,7 +6,8 @@
   "description": "The Merchant's Reach — Prototyp 0.1 'Marknaden'. Headless simuleringskärna + UI för att testa prissättningsmekaniken.",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "npm run typecheck && vite build",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:stability": "vitest run stability",
@@ -32,6 +33,7 @@
     "analyze": "tsx src/telemetry/analyze.ts"
   },
   "devDependencies": {
+    "@types/node": "^26.1.0",
     "tsx": "^4.19.2",
     "typescript": "^5.6.3",
     "vite": "^5.4.10",

@@ -36,7 +36,7 @@ function projectArrivalPrice(dest: CityState, good: Good, ctx: BotContext, curre
   const inv: GoodMap = { ...dest.inventory };
   const prices: GoodMap = { ...dest.prices };
 
-  const desired: GoodMap = { grain: 0, timber: 0, beer: 0, tools: 0 };
+  const desired = Object.fromEntries(GOODS.map((g) => [g, 0])) as GoodMap;
   for (const g of GOODS) {
     desired[g] = dest.population * pm.consumptionPerCapita[g] * pm.bufferFactor;
   }

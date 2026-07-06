@@ -73,8 +73,16 @@ Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsi
 - **Varje stad tillhör exakt en huvudmarknad** (spelarens egen). Marknader delas inte mellan spelare
 - **Ny huvudmarknad är ett spelarbeslut, inte en algoritm:** när riket växer köper spelaren marknadsrätt (charter/privilegium av kronan, jfr historiska stapelstäder) och utser vilken stad som blir ny huvudmarknad. Kräver förberedelse — basförsörjning bör finnas innan man kopplar om
 - **Designskäl:** få prisnoder = beräkningsbart och läsbart (N² undviks), arbitrage och ekonomisk krigföring koncentreras till marknad↔marknad-lederna, som blir naturliga strategiska mål
-- **Delat lager per marknad:** huvudmarknad + dess submarknader delar EN lagerpool och EN prisbild. Submarknader bidrar med fördröjning — varor är "på väg in" till poolen (restid by→hub) och ev. liten intern fraktkostnad, så submarknadernas placering spelar roll utan per-stad-bokföring. Möjliggör hamnstads-mönstret: mainmarket inåt land + hamn-Village vid kusten som marknadens dörr mot sjörutter
+- **Delat lager per marknad (buffertmodellen):** huvudmarknaden äger poolen och prisbilden. Varje submarknad har en liten **lokal buffert** (ej prisnod): produktion landar där, lokal konsumtion tas därifrån FÖRST; överskott flödar automatiskt till poolen med **fördröjning** (travel time by→hub, billigaste väg — vatten rabatterat) och underskott auto-fylls från poolen med samma fördröjning. Allt värderas till hubbens pris vid leverans — inga lokala priser, ingen per-stad-plånbok. Möjliggör hamnstads-mönstret: mainmarket inåt land + hamn-Village vid kusten som marknadens dörr mot sjörutter
+- **By↔hub-flöden KLASSAS som handel:** stadens nettoflöde (export − import, värderat i hubpris) är dess **handelsbalans** (samma EMA som tillväxtmotorn §10/§13). Följd: submarknader kan tier-lyfta — en nettoexporterande by bygger överskott, en by som bara konsumerar förblir fet Village. Kärnregeln överlever marknadshierarkin
+- **Tilldelning:** nya städer kopplas automatiskt till närmsta egna huvudmarknad (travel time). Vid charter av ny huvudmarknad **väljer spelaren** vilka egna städer som flyttas dit. Automatisk omkoppling med hysteres = framtida fråga (flip-flopp-risk)
 - Huvudmarknader har extra attraktionskraft (handel dras dit) och växer snabbare
+
+### Spelarens inkomst — tvåkanalsmodellen
+- **Kanal 1, stadsnivå — netto-export-utdelning:** varje stad betalar ägaren en andel av sin utjämnade netto-export (EMA-handelsbalansen). Betalar för PLACERING + SPECIALISERING; felplacerade/importtunga städer ger noll. Distans straffar sig naturligt via fördröjning (kapitalbindning + dämpad EMA)
+- **Kanal 2, marknadsnivå — courtage:** ägaren av en huvudmarknad tar X % av allt **absorberat** värde i poolen (samma absorptionsformel som byggnadsutdelningen — mättade varor förmultnar obetalt, no-money-printer intakt). Detta är "stor befolkning = pengar"-kanalen, grindat av tillväxtmotorn: stor pop kräver handelsöverskott, som kräver struktur
+- **Loopen:** smart placering → specialisering → handel → migration → större pop → större konsumtion → courtage. Stad = kostnad dag 1, kassako år 10 — om placeringen var rätt
+- **⚠️ Flaggor (TUNING.md, lös ej i förväg):** (a) dubbeldipp — samma vara ger export-utdelning i byn OCH courtage i hubben; accepteras tills mätt. (b) courtage får inte belöna självförsörjning — skyddas av att isolerade städer stagnerar (0.7), men ska TESTAS (`test:no-idle-empire`), inte antas
 
 - **Lokala marknader** (EU5-noder, inte en global börs) — priset på stål skiljer sig mellan städer, vilket skapar arbitrage och komparativa fördelar
 - **Lagerbaserad prissättning** (Patrician-modellen): pris = funktion av stadens lagernivå mot önskad nivå
@@ -173,6 +181,7 @@ Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsi
 ### Styrning: spelaren som investerare, inte borgmästare
 - **Städer är autonoma:** staden bygger själv utifrån lokala priser (dyr öl → någon bygger bryggeri)
 - **Spelaren styr via investeringar och privilegier:** finansiera byggnader (och äga andel i dem), ge marknadsprivilegier, subventionera invandring
+- **Inkomstmodell (se §8 tvåkanalsmodellen):** ägaren tjänar på netto-export per stad (placering/specialisering) + courtage på konsumtion i egna huvudmarknader (befolkningsbas). Ingen inkomst för att bara ÄGA — en stad utan handel är en kostnad
 - Löser automationsparadoxen: handpåläggning accelererar, ersätter inte
 
 ## 14. Vägar

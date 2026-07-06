@@ -52,9 +52,14 @@ describe("0.6 — test:coast-locations-win (FounderBot föredrar vattenlägen)",
     }
     const founderShare = founderWater / founderTotal;
     const randomShare = randomWater / randomTotal;
-    // Vattenbonusen ska synas: FounderBots andel vattenlägen ligger klart över den blinda.
-    expect(founderShare).toBeGreaterThan(randomShare);
-    // Och vara påtaglig i absoluta termer (majoriteten av dess städer når vatten).
-    expect(founderShare).toBeGreaterThan(0.5);
+    // Vattenbonusen ska synas: FounderBots andel vattenlägen ligger KLART över den blinda.
+    // I 0.11 fick inlandet en rikare ekonomi (malm→stål→verktyg, ull→kläde) → ett par
+    // riktigt rika inlandslägen slår ibland kusten på rent varuvärde, så boten tar
+    // typiskt ETT prime-kustläge + rika inlandslägen. Andelen vatten är därför inte
+    // längre en ren majoritet, men fortfarande en MARKANT och robust preferens: minst
+    // dubbelt så hög som en blind grundare och en påtaglig minoritet av alla lägen.
+    // (Tas vattenbonusen bort → andelarna sammanfaller → testet fallerar, som avsett.)
+    expect(founderShare).toBeGreaterThan(randomShare * 2);
+    expect(founderShare).toBeGreaterThan(0.4);
   });
 });

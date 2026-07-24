@@ -710,3 +710,58 @@ avvisas inte längre tyst när skalkostnaden överstiger kassan.
   FAKTISKA egna städer + skalad kostnad (self-correcting mot tyst avvisning). Rör `pacing` →
   M2 tillsammans med submarknads-kostnaden.
 
+## 0.12 "Sundet" — distansberoende frakt & SE-Asien-karta (PARAMETRAR TBD)
+
+> Spec: [`docs/prototyp-0.12-sundet-claude-code.md`](docs/prototyp-0.12-sundet-claude-code.md).
+> Ersätter distansoberoende frakt (`fixedFee + perUnitFee×q`, platt restid) + `waterFactor`-
+> boolean med **sträckkostnad**: väg beräknas över hexar, terrängkostnad + restid per steg,
+> vatten billigare per steg. Kartgeneratorn omformas mot SE-Asien-arketypen (få stora massor,
+> äkta sund, öar i kedjor, öar grundningsbara) mätt med grafmått i regenereringsloopen.
+> Gatad bakom `dynamics`/`testMode` så 0.4–0.11:s siffror + GreedyBot-vakten (78691) hålls.
+>
+> **Parametrarna fylls efter första generator-/frakt-körningen** — tuna INTE i förväg. Att
+> fylla vid bygget:
+
+| Parameter | Värde | Roll |
+|---|---|---|
+| terräng-`stepCost` (per steg) | _TBD_ | vatten < slätt/kust < skog/kulle < berg |
+| terräng-`stepTime` (per steg) | _TBD_ | restid per steg (kapitalbindning skalar med sträcka) |
+| `freight.fixedFee` (rest) | _TBD_ | liten fast lastnings-/hanteringsavgift kvar |
+| omvägskvots-tröskel | _TBD_ | min-kvot (väg runt / väg genom) för att ≥1 sund ska räknas |
+| kustandels-intervall | _TBD_ | [min, max] andel landhex med havsgranne |
+| landmassefördelning | _TBD_ | assertion: 2–3 stora + flera mindre |
+| vattennärhets-intervall | _TBD_ | [min, max] medelavstånd land→segelbar väg |
+| kartstorlek (`baseArea`/`perPlayerArea`) | _TBD_ | större än 0.11 (2400/480) |
+| "stor landmassa"-tröskel | _TBD_ | min-storlek för att en massa räknas i omvägskvoten |
+
+**Regenereringsstatistik att logga:** hur ofta grafmåtten tvingar omgenerering (snitt försök/seed)
+— avslöjar om intervallen är för snäva.
+
+**Öppna designfrågor (spec §8):** traverseringsregler för vatten (fri simning vs kustkontakt),
+path-medveten FounderBot-scoring i distansläge, exakt östorleksfördelning.
+
+## 0.13 "Hamnar" — sjöhandel kräver hamn, hamnstorlek = kapacitet (PARAMETRAR TBD)
+
+> Spec: [`docs/prototyp-0.13-hamnar-claude-code.md`](docs/prototyp-0.13-hamnar-claude-code.md).
+> **Kräver 0.12 byggt först** (vilar på path-modellen). Sjöben i pathfindern grindas bakom
+> **hamn i båda ändar** (Modell A): fastland utan hamn → dyr landväg (aldrig blockerad), ö utan
+> hamn → isolerad. Hamnar = byggnad i storlekar `wharf → dock → port` (återanvänder 0.3-
+> investeringssystemet); hamntier kapar **sjö-throughput** (batch/samtidighet). Sjö bär större
+> last → billigare per vara (skild spak från 0.12:s per-steg-rabatt — håll den milt så det inte
+> dubbelräknas). Gatad bakom `dynamics`/`testMode`; GreedyBot-vakten (78691) hålls.
+>
+> **Parametrarna fylls efter första körningen** — tuna INTE i förväg. Att fylla vid bygget:
+
+| Parameter | Värde | Roll |
+|---|---|---|
+| hamnkostnad (wharf/dock/port) | _TBD_ | byggkostnad per storlek (0.3-investeringsväg) |
+| hamn-byggtid | _TBD_ | tickar innan hamnen ger effekt |
+| kapacitetstak (wharf/dock/port) | _TBD_ | sjö-laststorlek/leverans (min över ändpunkterna) |
+| tier-gate | _TBD_ | `dock`/`port` kräver Town+; `wharf` fri |
+| sjö/land-batchkvot | _TBD_ | hur mycket mer en sjöleverans bär än en landleverans |
+| uppmätt marginalkvot sjö/land | _TBD_ | mät att sjö är billigare per vara UTAN att bli OP |
+
+**Öppna designfrågor (spec §8):** kapacitetsmappning (last/resa vs samtidighet — välj EN i M1),
+floder (jetty/ingen hamn vs hav kräver hamn), hamn-pacing (flera hamnar innan sundet lönar sig),
+tull (egen milstolpe — 0.13 sätter bara upp den).
+

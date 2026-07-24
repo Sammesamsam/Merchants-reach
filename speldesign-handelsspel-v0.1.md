@@ -149,20 +149,25 @@ Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsi
 ## 11. Transport och räckvidd
 
 - **Transportprogression konkretiserar räckvidden:** roddbåt → kogg → karavell (arbetsexempel). Spelaren ser sin räckvidd växa i hamnen
-- **Vattenvägar är överlägsna:** sjö- och flodtransport avsevärt billigare än landtransport (historiskt ~10x). Floder blir handelsmotorvägar, flodmynningar strategiska lägen
+- **Vattenvägar är överlägsna:** sjö- och flodtransport avsevärt billigare än landtransport (historiskt ~10x). Floder blir handelsmotorvägar, flodmynningar strategiska lägen. **Realiserat mekaniskt (Sundet, 0.12):** frakt OCH restid beräknas på FAKTISK VÄG över hexar med kostnad PER STEG — vatten billigare per steg än land — så avstånd och terräng styr marginalen. Den distansoberoende modellen (`fixedFee + perUnitFee×q`, platt restid) och `waterFactor`-booleanen på staden utgår. Börja milt mot ~10x-riktmärket, tuna inte
 - **Landtransport:** häst-och-vagn, dyr och kort räckvidd, begränsar tidig expansion
 - Skepp krävs för handel över hav och floder; bättre skepp = längre räckvidd och större volymer
+- **Hamnar krävs för sjöhandel (0.13):** en sjöled kräver hamn i BÅDA städerna — hamnar finns i storlekar (wharf → dock → port) som avgör genomströmning (kapacitet). Utan hamn faller en fastlandsled tillbaka på (dyrare) landväg; en ö utan landförbindelse kan inte handla alls utan hamn. Sjöleveranser bär större laster än land → billigare per vara, kapat av hamnstorleken. Se §14
 
 ## 12. Kartan
 
 - **Hex-grid** — uniforma grannar, enkla radier (omland/ensamrätt/räckvidd som hexringar), naturliga flodkanter. Mekanik före estetik
-- **Flikig geografi:** bukter, halvöar, sund, öar och floder — av mekaniska skäl: vatten är billig transport (§11), så kustlinje och flodmynningar SKA vara guldlägen och flaskhalsar. Öar är kulisser tills sjöfart finns
-- **Genereringspipeline (Azgaar-inspirerad):** höjdkarta → vatten/floder → (senare: klimat) → resurser i kluster. Självförsörjande lägen ska vara sällsynta — geografin skapar interdependensen
-- **Storlek som formel, inte konstant:** yta skalar med spelarantal; generatorn ska garantera N dugliga startlägen per spelare (mätt med FounderBot-scoring). Pacing-hierarki: räckvidden styr NÄR spelare möts, kartan bara OM — tuna aldrig båda samtidigt
+- **Arketyp: Sydostasien, inte skärgård.** Få stora landmassor (2–3 kontinenter + flera mindre öar), långa avstånd och ÄKTA sund (jfr Malacka). Skärgårdslabyrint är uttryckligen **bortvald**: en fraktal kust ger många passager där alla är farbara och ingen kontrollerbar — då kan sund, flaskhalsar och tullkontroll aldrig existera som mekanik. Kustlinjen hålls därför medvetet slät med FÅ, avsiktliga sund
+- **Vatten är billig transport (§11) — och avstånd kostar:** frakt beräknas på FAKTISK VÄG över hexar, terrängkostnad per steg och vatten billigare per steg (den gamla `waterFactor`-booleanen på staden utgår). Följd: kustlinje, flodmynningar och SUND blir guldlägen och kontrollerbara flaskhalsar, inte bara pixlar — omvägen runt ett sund är dyr eftersom den är LÅNG
+- **Öar ÄR grundningsbara.** En ö i ett sund kan bli spelets hetaste läge (kontroll + hamn). *(Ändring mot 0.6, som lät öar vara kulisser tills sjöfart fanns — sträckkostnaden gör dem meningsfulla redan nu.)*
+- **Småöar i kedjor/bågar, aldrig strössel.** Öar placeras i bågar mellan de stora massorna så att de bildar väggar med få hål; utspridda öar sänker omvägskvoten och återskapar den bortvalda labyrinten
+- **Genereringen mäts med GRAFMÅTT, inte estetik:** generatorn regenererar (samma mönster som 0.6:s garanterade startlägen) tills geografin klarar mätbara villkor — **omvägskvot** (minst ett sund där vägen runt är ≥ tröskel × vägen genom), **kustandel** inom intervall (låg = kontinental, hög = skärgård), **landmassefördelning** (2–3 stora + flera mindre) och **vattennärhet**. Omvägskvoten mäts EFTER att öarna lagts ut — sänker de den under tröskeln regenereras kartan (öarna måste förtjäna sin plats)
+- **Genereringspipeline (Azgaar-inspirerad):** höjdkarta → vatten/floder → resurser i kluster → (senare: klimat). Självförsörjande lägen ska vara sällsynta — geografin skapar interdependensen
+- **Storlek som formel, inte konstant:** yta skalar med spelarantal och är väsentligt större än 0.6:s baslinje (SE-Asien kräver rum för långa avstånd); generatorn garanterar N dugliga startlägen per spelare (FounderBot-scoring). Pacing-hierarki: räckvidden styr NÄR spelare möts, kartan bara OM — tuna aldrig båda samtidigt
 - **Rättvis process i stället för balanserad karta:** (1) hela kartan synlig före start, (2) startval via turordning/snake draft eller budgivning — bästa läget kostar mer startkapital, obalans prissätts bort av spelarna, (3) sanity-golv: kartan regenereras om för få dugliga lägen finns eller topp-lägena skiljer för mycket
 - **Startskydd mot griefing:** större ensamrätts-radie vid första staden (startExclusionRadius > cityExclusionRadius) — aggressiv grannstart möjlig, sabotage-start omöjlig
 
-*(Tidigare beslut behålls: klimatdiversitet med funktionellt likvärdiga basvaror per klimat — spannmål/frukt — införs när klimatlagret byggs.)*
+*(Tidigare beslut behålls: klimatdiversitet med funktionellt likvärdiga basvaror per klimat — spannmål/frukt — införs när klimatlagret byggs. Vägar/stigar, tull och hamnar som byggnad (§14) förutsätter sträckkostnad och byggs efter att den finns — Sundet (0.12) lägger grunden.)*
 
 ## 13. Stadsgrundande och stadsstyrning
 
@@ -184,7 +189,9 @@ Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsi
 - **Inkomstmodell (se §8 tvåkanalsmodellen):** ägaren tjänar på netto-export per stad (placering/specialisering) + courtage på konsumtion i egna huvudmarknader (befolkningsbas). Ingen inkomst för att bara ÄGA — en stad utan handel är en kostnad
 - Löser automationsparadoxen: handpåläggning accelererar, ersätter inte
 
-## 14. Vägar
+## 14. Vägar och hamnar
+
+### Vägar
 
 - **Hybridmodell:** stigar uppstår organiskt där handel flödar (visuell feedback på var ekonomin lever)
 - **Uppgraderingar är ägda investeringar:** grusväg → stenväg → landsväg. Kostar pengar, ger räckvidd och kapacitet
@@ -192,6 +199,14 @@ Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsi
 - **Tull:** ägda vägar kan beskatta andra spelares transporter — passiv inkomst och territoriell kontroll utan våld
 - Vägar ger räckvidd, men mindre än vattenvägar
 - Infrastruktur fungerar som pengarsänka i sent spel
+
+### Hamnar (sjöfartens infrastruktur)
+
+- **Sjöhandel kräver hamn i båda ändar:** en led kan bara nyttja den billiga sjövägen (§11) om båda städer har hamn. Utan hamn faller fastlandsleder tillbaka på landväg (dyrare, aldrig blockerad — §15-principen "alternativa rutter finns, bara dyrare"). En ö utan landförbindelse är HÅRT grindad: ingen hamn = ingen länk till sin hub (§8-submarknaden isoleras)
+- **Storlekar = genomströmning:** wharf → dock → port (stigande kapacitet). Hamntier kapar sjö-throughput (laststorlek/samtidiga leveranser) — en liten wharf stryper även ett perfekt sund, så uppgradering är ett äkta beslut och trånga passager känns trånga. Grovt tier-gate: en `port` kräver Town+ (jfr charter §8)
+- **Sjö bär mer per resa → billigare per vara:** sjöleveranser flyttar större laster än land; det är hamn-kapaciteten (inte per-steg-rabatten §11) som är den stora ekonomiska spaken. Håll de två skilda så "sjö är billigt" inte dubbelräknas
+- **Ägd infrastruktur, sätter upp tull:** hamnar är ägda byggnader (återanvänder investeringssystemet §13) — en hamnägare vid ett sund kan senare beskatta andras sjöleveranser (tull, som ägda vägar ovan): territoriell kontroll utan våld
+- **Öppna frågor (tunas/avgörs vid bygget):** hamnbyggkostnad + pacing (flera hamnar innan sundet lönar sig), exakt kapacitetsmappning (last/resa vs samtidighet), om floder kräver mindre hamn (jetty) eller ingen. Full skeppsmekanik (skepp som vara/tech, öppet-hav) är fortfarande senare
 
 ## 15. Ekonomisk krigföring och diplomati
 

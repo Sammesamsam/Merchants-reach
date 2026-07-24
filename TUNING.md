@@ -710,35 +710,48 @@ avvisas inte längre tyst när skalkostnaden överstiger kassan.
   FAKTISKA egna städer + skalad kostnad (self-correcting mot tyst avvisning). Rör `pacing` →
   M2 tillsammans med submarknads-kostnaden.
 
-## 0.12 "Sundet" — distansberoende frakt & SE-Asien-karta (PARAMETRAR TBD)
+## 0.12 "Sundet" — distansberoende frakt & SE-Asien-karta (BYGGD)
 
 > Spec: [`docs/prototyp-0.12-sundet-claude-code.md`](docs/prototyp-0.12-sundet-claude-code.md).
 > Ersätter distansoberoende frakt (`fixedFee + perUnitFee×q`, platt restid) + `waterFactor`-
-> boolean med **sträckkostnad**: väg beräknas över hexar, terrängkostnad + restid per steg,
-> vatten billigare per steg. Kartgeneratorn omformas mot SE-Asien-arketypen (få stora massor,
-> äkta sund, öar i kedjor, öar grundningsbara) mätt med grafmått i regenereringsloopen.
-> Gatad bakom `dynamics`/`testMode` så 0.4–0.11:s siffror + GreedyBot-vakten (78691) hålls.
->
-> **Parametrarna fylls efter första generator-/frakt-körningen** — tuna INTE i förväg. Att
-> fylla vid bygget:
+> boolean med **sträckkostnad**: väg beräknas över hexar (`findPath`, Dijkstra), terrängkostnad
+> + restid per steg, vatten billigare per steg. Kartgeneratorn `generateSeaMap` bygger
+> SE-Asien-arketypen (en bred central massa som carvas i två → nord/syd med ett sund emellan,
+> öar i kedja i sundet, öar grundningsbara) mätt med grafmått i regenereringsloopen.
+> **Gatad bakom en NY opt `distance`** (ortogonal mot `dynamics`) — `createMapConfig(seed,
+> { dynamics:true, distance:true })`. Så 0.4–0.11:s siffror + GreedyBot-vakten (78691) hålls,
+> och submarket/pacing (som kör `dynamics` UTAN `distance`) behåller platt frakt + gammal karta.
 
 | Parameter | Värde | Roll |
 |---|---|---|
-| terräng-`stepCost` (per steg) | _TBD_ | vatten < slätt/kust < skog/kulle < berg |
-| terräng-`stepTime` (per steg) | _TBD_ | restid per steg (kapitalbindning skalar med sträcka) |
-| `freight.fixedFee` (rest) | _TBD_ | liten fast lastnings-/hanteringsavgift kvar |
-| omvägskvots-tröskel | _TBD_ | min-kvot (väg runt / väg genom) för att ≥1 sund ska räknas |
-| kustandels-intervall | _TBD_ | [min, max] andel landhex med havsgranne |
-| landmassefördelning | _TBD_ | assertion: 2–3 stora + flera mindre |
-| vattennärhets-intervall | _TBD_ | [min, max] medelavstånd land→segelbar väg |
-| kartstorlek (`baseArea`/`perPlayerArea`) | _TBD_ | större än 0.11 (2400/480) |
-| "stor landmassa"-tröskel | _TBD_ | min-storlek för att en massa räknas i omvägskvoten |
+| `terrainStepCost` | water 1 · plain 2 · forest 3 · hills 3 · mountain 6 | kostnad/steg (per lastenhet); vatten billigast, berg dyrast |
+| `terrainStepTime` | water 1 · plain 1 · forest 2 · hills 2 · mountain 3 | restid/steg (kapitalbindning skalar med sträcka) |
+| `freight.fixedFee` (rest) | 30 (ärvt) | liten fast lastnings-/hanteringsavgift kvar |
+| `freight.distanceMode` | true (bara i `distance`) | slår på sträckkostnad; annars platt + waterFactor |
+| `map.archetype` | `"seAsia"` | väljer `generateSeaMap` i `resolveMap` |
+| `map.waterFraction` | 0.42 | mer hav → äkta sund/bassänger |
+| `seaShape.minDetourRatio` | 1.4 | min omvägskvot (väst↔öst sjöväg blockerad / öppen) för ≥1 sund |
+| `seaShape.coastFractionMin/Max` | 0.08 / 0.62 | kustandel-intervall (kontinental, ej skärgård) |
+| `seaShape.minLargeLandmasses` | 2 | 2–3 stora massor krävs |
+| `seaShape.largeLandmassMinCells` | 120 | cellgräns för "stor massa" |
+| `mapSizing.baseArea` (distance) | 3000 | större än 0.11 (2400) → ~68×51 för 1 spelare |
+| `SEA_ISLAND_MAX_CELLS` (map.ts) | 40 | landkomponent < detta flaggas som ö |
+| `DETOUR_CAP` (map.ts) | 8 | tak på omvägskvot när sundet blockeras (disconnected) |
 
-**Regenereringsstatistik att logga:** hur ofta grafmåtten tvingar omgenerering (snitt försök/seed)
-— avslöjar om intervallen är för snäva.
+**Omvägskvot-definition (§4-anpassad):** mät kortaste segelbara vägen mellan kartans
+västligaste och östligaste havshex; hitta trängsta punkten (minsta landavstånd); blockera en
+disk kring den; om-vägen / ursprungsvägen = kvoten (cap 8 om blockering disconnectar = äkta
+chokepoint). Passar Malacka-geometrin (nord/syd-massor med ett sund mellan väst-/östbassängen).
 
-**Öppna designfrågor (spec §8):** traverseringsregler för vatten (fri simning vs kustkontakt),
-path-medveten FounderBot-scoring i distansläge, exakt östorleksfördelning.
+**Regenereringsstatistik (mätt över seeds 1–12):** ~40 % av råa seeds ger en chokepoint;
+`generateBalancedSeaMap` regenererar tills sund + kust + massor klaras → alla balanserade
+kartor (seed 1–12) fick detour = cap (8), kust 0.09–0.12, 2–3 stora massor, ökedja i sundet
+klustrad (korridorandel ≫ ytandel). Fallback (omöjlig tröskel) → `attempts = maxRegenAttempts`.
+
+**Öppna designfrågor (spec §8, ej lösta):** traverseringsregler för vatten (fri simning vs
+kustkontakt), path-medveten FounderBot-scoring i distansläge (kör kvar på `WATER_BONUS 0.35`),
+exakt östorleksfördelning, kartstorlek. Vägar/tull/hamnar (§14) vilar på denna sträckkostnad.
+
 
 ## 0.13 "Hamnar" — sjöhandel kräver hamn, hamnstorlek = kapacitet (PARAMETRAR TBD)
 

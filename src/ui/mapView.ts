@@ -370,7 +370,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     ctx.restore();
   }
 
-  /** Ritar aktiva rutter som linjer; vattenleder (H4) markeras blå och tjockare. */
+  /** Ritar aktiva rutter längs sin FAKTISKA väg (0.12); vattenben blå/tjocka, landben grå. */
   function drawRouteLines(
     routes: ReturnType<typeof controller.playerRoutes>,
     cities: ReturnType<typeof controller.ownCities>,
@@ -380,9 +380,30 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       const from = cities.find((c) => c.id === r.from);
       const to = cities.find((c) => c.id === r.to);
       if (!from?.pos || !to?.pos) continue;
+      const water = controller.isWaterRoute(r.from, r.to);
+      const path = controller.routePath?.(r.from, r.to);
+      if (path && path.length >= 2) {
+        // Rita längs billigaste-vägens hexar: varje segment färgas efter om det ligger
+        // på vatten (blått) eller land (grått) → spelaren SER att billiga leder följer vattnet.
+        for (let i = 1; i < path.length; i++) {
+          const a = cityPixel(path[i - 1]);
+          const b = cityPixel(path[i]);
+          const seg = controller.map.tiles[path[i].y * controller.map.width + path[i].x];
+          const onWater = seg.terrain === "water";
+          ctx.beginPath();
+          ctx.moveTo(a.px, a.py);
+          ctx.lineTo(b.px, b.py);
+          ctx.strokeStyle = onWater ? "rgba(90,170,225,0.9)" : "rgba(210,210,215,0.5)";
+          ctx.lineWidth = onWater ? 3 : 1.5;
+          ctx.setLineDash(onWater ? [] : [4, 5]);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        continue;
+      }
+      // Fallback (platt läge / onåbart): rakt streck stad→stad.
       const a = cityPixel(from.pos);
       const b = cityPixel(to.pos);
-      const water = controller.isWaterRoute(r.from, r.to);
       ctx.beginPath();
       ctx.moveTo(a.px, a.py);
       ctx.lineTo(b.px, b.py);
@@ -407,13 +428,27 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       const srcId = r.from === d.dest ? r.to : r.from;
       const src = cities.find((c) => c.id === srcId);
       if (!dest?.pos || !src?.pos) continue;
-      // totalTime speglar vattenledens kortare restid (0.6) — paketet rör sig rätt.
+      // totalTime speglar sträckkostnadens restid (0.12) — paketet rör sig rätt.
       const total = d.totalTime ?? controller.config.freight.travelTime;
       const progress = 1 - d.arrivalIn / total;
-      const a = cityPixel(src.pos);
-      const b = cityPixel(dest.pos);
-      const px = a.px + (b.px - a.px) * progress;
-      const py = a.py + (b.py - a.py) * progress;
+      // 0.12: följ den faktiska vägen (path-hexar) från källa → mål; annars rak linje.
+      const path = controller.routePath?.(srcId, d.dest);
+      let px: number;
+      let py: number;
+      if (path && path.length >= 2) {
+        const t = Math.max(0, Math.min(1, progress)) * (path.length - 1);
+        const seg = Math.min(path.length - 2, Math.floor(t));
+        const frac = t - seg;
+        const a = cityPixel(path[seg]);
+        const b = cityPixel(path[seg + 1]);
+        px = a.px + (b.px - a.px) * frac;
+        py = a.py + (b.py - a.py) * frac;
+      } else {
+        const a = cityPixel(src.pos);
+        const b = cityPixel(dest.pos);
+        px = a.px + (b.px - a.px) * progress;
+        py = a.py + (b.py - a.py) * progress;
+      }
       ctx.fillStyle = tint;
       ctx.beginPath();
       ctx.arc(px, py, HEX * 0.34, 0, Math.PI * 2);

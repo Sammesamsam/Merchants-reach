@@ -51,7 +51,7 @@ const TREND_EPS = 0.01;
 export type Trend = "up" | "down" | "flat";
 
 export class MapController {
-  readonly config = createMapConfig(1, { dynamics: true });
+  readonly config = createMapConfig(1, { dynamics: true, distance: true });
   readonly map: GameMap;
   private engine: Engine;
   private history: { prices: Record<string, Record<Good, number>> }[] = [];
@@ -67,7 +67,7 @@ export class MapController {
   private _lastRivalEvent: string | null = null;
 
   constructor(seed = 1) {
-    this.config = createMapConfig(seed, { dynamics: true });
+    this.config = createMapConfig(seed, { dynamics: true, distance: true });
     this.config.traders = [
       { id: PLAYER_ID, startCash: MAP_START_CASH, startCity: "" },
       { id: RIVAL_ID, startCash: MAP_START_CASH, startCity: "" },
@@ -349,6 +349,17 @@ export class MapController {
   /** Är leden mellan två städer en vattenled (billig transport, 0.6)? För UI-distinktion. */
   isWaterRoute(fromId: string, toId: string): boolean {
     return this.engine.isWaterRoute(fromId, toId);
+  }
+
+  /**
+   * Billigaste-vägens hexar mellan två städer (0.12 "Sundet"). För att rita rutten längs
+   * sin FAKTISKA väg (följer vattnet, svänger runt sund) i st.f. ett rakt streck. null i
+   * platt läge (fall tillbaka på rak linje).
+   */
+  routePath(fromId: string, toId: string): { x: number; y: number }[] | null {
+    const p = this.engine.routePath(fromId, toId);
+    if (!p) return null;
+    return p.path.map((i) => ({ x: i % this.map.width, y: Math.floor(i / this.map.width) }));
   }
 
   activateRoute(from: string, to: string, good?: Good): void {

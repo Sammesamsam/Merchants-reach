@@ -2,7 +2,8 @@
  * Kärntyper för simuleringskärnan.
  * Ren data — inga DOM-beroenden, inga metoder som muterar globalt tillstånd.
  */
-import type { MapGenParams, MapSizing } from "./map";
+import type { MapGenParams, MapSizing, Terrain } from "./map";
+import type { SeaShapeConstraints } from "./map";
 
 /**
  * Varorna i prototypen (0.11 "Resurserna"): 4 grund + 7 nya. Råvaror och förädlat.
@@ -131,6 +132,11 @@ export interface SimConfig {
   map?: MapGenParams;
   /** Storleksformel + garanterade startlägen (0.6). Utelämnad = fast kartstorlek. */
   mapSizing?: MapSizing;
+  /**
+   * Grafmått-villkor för SE-Asien-arketypen (0.12 "Sundet"). Krävs när map.archetype
+   * = "seAsia" (annars ignorerad): generatorn regenererar tills sund/kust/massor klaras.
+   */
+  seaShape?: SeaShapeConstraints;
   /** Regler för stadsgrundande (0.4). Krävs för foundCity-action. */
   founding?: FoundingConfig;
   /**
@@ -291,6 +297,20 @@ export interface FreightConfig {
    * (eller 1) = ingen rabatt (kartlöst classic-läge/bakåtkompat).
    */
   waterFactor?: number;
+  /**
+   * 0.12 "Sundet": distansberoende frakt. När TRUE beräknas kostnad och restid PER
+   * STEG längs den billigaste vägen över hexar (pathfinding), i st.f. den platta
+   * avgiften + waterFactor-booleanen. Kostnad = fixedFee + (Σ terrainStepCost) × q;
+   * restid = round(Σ terrainStepTime). "Vatten är billigt" faller då ut ur att
+   * vattensteg har lägre stegkostnad — inte ur en flagga. Gatad: bara
+   * createMapConfig(seed, { distance:true }) sätter den (kräver terrainStepCost/-Time
+   * OCH en karta med positioner). Utelämnad = gammal platt frakt + waterFactor.
+   */
+  distanceMode?: boolean;
+  /** Per-steg-kostnad (per lastenhet) för att TRÄDA IN i en hex av given terräng. Vatten billigast. */
+  terrainStepCost?: Record<Terrain, number>;
+  /** Per-steg-restid (tickar) för att TRÄDA IN i en hex av given terräng. Vatten snabbast. */
+  terrainStepTime?: Record<Terrain, number>;
 }
 
 /**

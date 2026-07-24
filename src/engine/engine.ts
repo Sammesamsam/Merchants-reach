@@ -16,8 +16,8 @@ import type {
   TraderState,
 } from "./types";
 import { Rng } from "./rng";
-import { resolveMap, profileFromHinterland, hexDistance, hasWaterAccess } from "./map";
-import type { GameMap } from "./map";
+import { resolveMap, profileFromHinterland, hexDistance, hasWaterAccess, findPath } from "./map";
+import type { GameMap, PathResult } from "./map";
 
 /** Intern plan för en autonom leverans (aldrig del av publikt tillstånd). */
 interface DeliveryPlan {
@@ -121,6 +121,8 @@ export class Engine {
   private dividendsThisTick: { cityId: string; ownerId: string; good: Good; amount: number }[] = [];
   /** Genererad karta (0.4). null i kartlöst "classic mode". */
   private readonly map: GameMap | null;
+  /** Billigaste-väg-cache per (från,till)-par (0.12 "Sundet"). Statisk karta → cachas. */
+  private readonly pathCache: Map<string, PathResult | null> = new Map();
   /** Vem som grundat varje stad (0.4). city-id → ägar-id. Klassiska städer saknas här. */
   private readonly foundedBy: Map<string, string> = new Map();
   /** Varje ägares FÖRSTA grundade stad (0.5). ägar-id → city-id. Bär startskyddszonen. */
@@ -358,8 +360,12 @@ export class Engine {
    * vattentillgång (kust/flod) och en waterFactor är satt → rabatt (~½ landkostnad)
    * på både per-enhets-f-frakt och restid. Annars 1 (ren landled). Rena landleder,
    * kartlöst classic-läge och saknad position påverkas ej (bakåtkompat).
+   *
+   * 0.12: I distansläge är vattnets billighet emergent ur path-kostnaden → returnera 1
+   * här (ingen dubbelräkning); waterFactorn används bara i det gamla platta läget.
    */
   private waterFactorFor(fromId: string, toId: string): number {
+    if (this.distanceMode) return 1;
     const wf = this.config.freight.waterFactor;
     if (!wf || wf >= 1 || !this.map) return 1;
     const a = this.city(fromId);
@@ -370,9 +376,56 @@ export class Engine {
     return aWater && bWater ? wf : 1;
   }
 
-  /** Är leden mellan from/to en vattenled (billig transport, 0.6)? */
+  /** Är leden mellan from/to en vattenled (billig transport)? 0.12: path går över vatten. */
   isWaterRoute(fromId: string, toId: string): boolean {
+    if (this.distanceMode) {
+      const p = this.pathFor(fromId, toId);
+      return !!p && p.waterSteps > 0;
+    }
     return this.waterFactorFor(fromId, toId) < 1;
+  }
+
+  /**
+   * 0.12 "Sundet": är distansfrakten aktiv? Kräver freight.distanceMode + en karta med
+   * terräng-stegkostnader. Classic-läget (ingen karta) faller alltid tillbaka på platt.
+   */
+  private get distanceMode(): boolean {
+    return (
+      !!this.config.freight.distanceMode &&
+      !!this.map &&
+      !!this.config.freight.terrainStepCost &&
+      !!this.config.freight.terrainStepTime
+    );
+  }
+
+  /**
+   * Billigaste-väg-cache per (från,till)-par (0.12 §1). Kartan är statisk inom en match
+   * → path beräknas EN gång per par (vid första behov) och cachas. Deterministisk, ingen
+   * RNG. Riktningskänslig (startrutan betalas ej) → nyckel är ordnad. null = onåbart.
+   */
+  private pathFor(fromId: string, toId: string): PathResult | null {
+    if (!this.map) return null;
+    const key = fromId + "\u0000" + toId;
+    const cached = this.pathCache.get(key);
+    if (cached !== undefined) return cached;
+    const a = this.city(fromId);
+    const b = this.city(toId);
+    const fr = this.config.freight;
+    let res: PathResult | null = null;
+    if (a?.pos && b?.pos && fr.terrainStepCost && fr.terrainStepTime) {
+      res = findPath(this.map, a.pos.x, a.pos.y, b.pos.x, b.pos.y, fr.terrainStepCost, fr.terrainStepTime);
+    }
+    this.pathCache.set(key, res);
+    return res;
+  }
+
+  /**
+   * Publik fraktoffert för en led (0.12): billigaste-vägens per-enhets-kostnad, restid och
+   * hex-väg (för UI-rendering längs faktisk väg). null i platt läge eller om onåbart.
+   */
+  routePath(fromId: string, toId: string): PathResult | null {
+    if (!this.distanceMode) return null;
+    return this.pathFor(fromId, toId);
   }
 
   private route(id: string): RouteState | undefined {
@@ -704,11 +757,22 @@ export class Engine {
     if (!t || !dest || t.transitRemaining > 0 || t.location === toCityId) return;
     const cargoUnits = GOODS.reduce((sum, g) => sum + t.cargo[g], 0);
     const { fixedFee, perUnitFee, travelTime } = this.config.freight;
-    const fee = fixedFee + perUnitFee * cargoUnits;
+    // 0.12: i distansläge kostar resan billigaste vägens sträckkostnad (per steg) och
+    // tar path-restid; annars platt avgift + restid (classic/bakåtkompat oförändrat).
+    let unitFee = perUnitFee;
+    let ticks = travelTime;
+    if (this.distanceMode) {
+      const p = this.pathFor(t.location, toCityId);
+      if (p) {
+        unitFee = p.cost;
+        ticks = Math.max(1, Math.round(p.time));
+      }
+    }
+    const fee = fixedFee + unitFee * cargoUnits;
     // Ingen kredit: kan handlaren inte betala frakten blir det ingen resa.
     if (fee > t.cash) return;
     t.cash -= fee;
-    t.transitRemaining = travelTime;
+    t.transitRemaining = ticks;
     t.destination = toCityId;
   }
 
@@ -789,9 +853,10 @@ export class Engine {
     const goods = route.good ? [route.good] : GOODS;
     const coeff = this.config.marketImpactCoeff;
     const { fixedFee, perUnitFee, travelTime } = this.config.freight;
-    // Vattenrabatt (0.6, H4): en led mellan två vattenlägen (kust/flod) fraktas
-    // billigare (perUnitFee) OCH snabbare (travelTime). Beräknas en gång per rutt
-    // (samma i båda riktningar). Ren landled → wf = 1 (oförändrat).
+    const distance = this.distanceMode;
+    // Frakt per riktning. 0.12 (distansläge): per-enhets-kostnad + restid = billigaste
+    // vägens sträckkostnad (path-cache; startrutan betalas ej). Gammalt läge (0.6): platt
+    // avgift + vattenrabatt (waterFactor) om båda ändar har vattentillgång.
     const wf = this.waterFactorFor(route.from, route.to);
     const waterUnitFee = perUnitFee * wf;
     const waterTravel = Math.max(1, Math.round(travelTime * wf));
@@ -808,6 +873,18 @@ export class Engine {
     let best: DeliveryPlan | null = null;
     for (const g of goods) {
       for (const [srcId, dstId] of directions) {
+        // Per-enhets-fraktkostnad + restid för DENNA riktning.
+        let unitFee: number;
+        let travel: number;
+        if (distance) {
+          const path = this.pathFor(srcId, dstId);
+          if (!path) continue; // onåbart (t.ex. ö utan sjöförbindelse) → hoppa riktningen
+          unitFee = path.cost;
+          travel = Math.max(1, Math.round(path.time));
+        } else {
+          unitFee = waterUnitFee;
+          travel = waterTravel;
+        }
         const source = this.city(srcId)!;
         const dest = this.city(dstId)!;
         const srcStock = source.inventory[g];
@@ -820,14 +897,14 @@ export class Engine {
         let q = Math.min(volumeCap, Math.floor(srcStock * sourceStockFraction));
         while (q >= 1) {
           const cost = q * srcPrice * (1 + coeff * (q / srcStock));
-          const freight = fixedFee + waterUnitFee * q;
+          const freight = fixedFee + unitFee * q;
           if (cost + freight <= owner.cash) break;
           q--;
         }
         if (q < 1) continue;
 
         const buyCost = q * srcPrice * (1 + coeff * (q / srcStock));
-        const freight = fixedFee + waterUnitFee * q;
+        const freight = fixedFee + unitFee * q;
         const destStock = dest.inventory[g];
         const sellImpact = 1 - coeff * (q / (destStock + q));
         const sellRev = q * dstPrice * Math.max(0, sellImpact);
@@ -835,7 +912,7 @@ export class Engine {
         // Marginaltröskeln grindar bara icke-tvingade leveranser.
         if (!forced && expectedNet <= marginThreshold) continue;
         if (!best || expectedNet > best.expectedNet) {
-          best = { good: g, src: srcId, dest: dstId, quantity: q, buyCost, freight, travelTime: waterTravel, expectedNet };
+          best = { good: g, src: srcId, dest: dstId, quantity: q, buyCost, freight, travelTime: travel, expectedNet };
         }
       }
     }
@@ -924,6 +1001,11 @@ export class Engine {
    * positioner (icke-kartläge) faller den tillbaka på freight.travelTime.
    */
   private submarketFlowTime(sub: CityState, hubId: string): number {
+    // 0.12: i distansläge ärver flödet path-restiden (§8:s "billigaste väg" blir äkta).
+    if (this.distanceMode) {
+      const p = this.pathFor(sub.id, hubId);
+      if (p) return Math.max(1, Math.round(p.time));
+    }
     const wf = this.waterFactorFor(sub.id, hubId);
     const hub = this.city(hubId);
     if (sub.pos && hub?.pos) {

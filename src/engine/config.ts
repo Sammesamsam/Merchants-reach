@@ -182,7 +182,7 @@ export function createDefaultConfig(seed = 1): SimConfig {
  * och interdependens automatiskt, så vi slipper handkodade produktionsprofiler.
  * Grov balans: siffrorna testar STRUKTUR ("var?" avgör), inte finjustering.
  */
-export function createMapConfig(seed = 1, opts: { sizing?: boolean; dynamics?: boolean } = {}): SimConfig {
+export function createMapConfig(seed = 1, opts: { sizing?: boolean; dynamics?: boolean; distance?: boolean } = {}): SimConfig {
   const config = createDefaultConfig(seed);
   config.cities = []; // tom karta — allt grundas via foundCity
   // Hex-karta (0.6): parametrar i hex-termer. waterFraction större än 0.4 så
@@ -229,6 +229,42 @@ export function createMapConfig(seed = 1, opts: { sizing?: boolean; dynamics?: b
   }
   // Vattenrabatt (H4): leder mellan två vattenlägen fraktas till ~halva landkostnaden.
   config.freight = { ...config.freight, waterFactor: 0.5 };
+  // 0.12 "Sundet": distansberoende frakt + SE-Asien-arketyp. Gatad bakom opts.distance
+  // (ORTOGONAL mot dynamics): submarket/pacing-testerna kör dynamics UTAN distance och
+  // behåller sin gamla karta + platta frakt. distance slår på path-frakt (kostnad/restid
+  // per steg), byter kartgeneratorn till seAsia (få stora massor, sund, ökedjor) och
+  // sätter grafmått-villkoren. Vatten billigast per steg → "vatten är billigt" faller ut
+  // ur geografin, inte ur en flagga (waterFactor blir vilande i distansläge).
+  if (opts.distance) {
+    config.freight = {
+      ...config.freight,
+      distanceMode: true,
+      // Rund tabell (tuna ej i detta pass): vatten billigast, slätt mellan, skog/kulle
+      // dyrare, berg dyrast → paths följer vatten och undviker berg (sund blir värda något).
+      terrainStepCost: { water: 1, plain: 2, forest: 3, hills: 3, mountain: 6 },
+      terrainStepTime: { water: 1, plain: 1, forest: 2, hills: 2, mountain: 3 },
+    };
+    // SE-Asien-karta: mer hav (äkta sund/öar), slätare kust. Storleken tunas separat;
+    // baslinjen höjs (§2 "väsentligt större") men hålls måttlig för snabb generering.
+    config.map = {
+      ...config.map,
+      waterFraction: 0.42,
+      forestFraction: 0.18,
+      hillsFraction: 0.1,
+      mountainFraction: 0.12,
+      archetype: "seAsia",
+    };
+    if (config.mapSizing) config.mapSizing = { ...config.mapSizing, baseArea: 3000 };
+    // Grafmått som regenereringsvillkor (§4). Trösklar/intervall är TBD (kalibreras efter
+    // körning, §8) — satta så generatorn oftast klarar dem inom maxRegenAttempts.
+    config.seaShape = {
+      minDetourRatio: 1.4,
+      coastFractionMin: 0.08,
+      coastFractionMax: 0.62,
+      minLargeLandmasses: 2,
+      largeLandmassMinCells: 120,
+    };
+  }
   config.founding = {
     cost: 5000,
     // Skalande stadskostnad (0.7 "Tempo"): 5k → 8k → 12.8k … Den n:te staden kostar

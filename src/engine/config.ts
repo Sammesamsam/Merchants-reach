@@ -244,25 +244,26 @@ export function createMapConfig(seed = 1, opts: { sizing?: boolean; dynamics?: b
       terrainStepCost: { water: 1, plain: 2, forest: 3, hills: 3, mountain: 6 },
       terrainStepTime: { water: 1, plain: 1, forest: 2, hills: 2, mountain: 3 },
     };
-    // SE-Asien-karta: mer hav (äkta sund/öar), slätare kust. Storleken tunas separat;
-    // baslinjen höjs (§2 "väsentligt större") men hålls måttlig för snabb generering.
+    // Sjö-karta (arkipelag): mycket hav (öar med sund emellan), organisk fBm-kust.
+    // Storleken höjd rejält (§2 "väsentligt större") → MÅNGA stora öar att bygga på.
     config.map = {
       ...config.map,
-      waterFraction: 0.42,
+      waterFraction: 0.66,
       forestFraction: 0.18,
       hillsFraction: 0.1,
       mountainFraction: 0.12,
       archetype: "seAsia",
     };
-    if (config.mapSizing) config.mapSizing = { ...config.mapSizing, baseArea: 3000 };
-    // Grafmått som regenereringsvillkor (§4). Trösklar/intervall är TBD (kalibreras efter
-    // körning, §8) — satta så generatorn oftast klarar dem inom maxRegenAttempts.
+    if (config.mapSizing) config.mapSizing = { ...config.mapSizing, baseArea: 9000 };
+    // Grafmått som regenereringsvillkor (§4). Arkipelag: MÅNGA stora öar med NATURLIGA
+    // (icke-cirkulära) former + ≥1 kontrollerbart sund. Trösklar kalibrerade mot körning.
     config.seaShape = {
-      minDetourRatio: 1.4,
-      coastFractionMin: 0.08,
-      coastFractionMax: 0.62,
-      minLargeLandmasses: 2,
-      largeLandmassMinCells: 120,
+      minDetourRatio: 1.2,
+      coastFractionMin: 0.2,
+      coastFractionMax: 0.55,
+      minLargeLandmasses: 3,
+      largeLandmassMinCells: 150,
+      minLargeIslandRoughness: 8,
     };
   }
   config.founding = {

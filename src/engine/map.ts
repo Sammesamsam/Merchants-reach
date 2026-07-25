@@ -799,50 +799,69 @@ function seaBFS(map: GameMap, sources: number[], targets: Set<number>, blocked: 
   return null;
 }
 
-/** Tak på omvägskvoten när det enda sundet blockeras (disconnected = äkta chokepoint). */
+/** Tak på omvägskvoten när ett sund blockeras (disconnected = äkta chokepoint). */
 const DETOUR_CAP = 8;
 
-/**
- * Omvägskvot (§4): kortaste segelbara vägen mellan VÄST- och ÖSTbassängen (kartans
- * västligaste vs östligaste havshex) vs samma väg när sundets smalaste punkt blockeras.
- * Ett äkta sund → hög kvot (omvägen runt massorna är lång eller obefintlig, cap); en
- * öppen kust → kvot ≈ 1. Deterministiskt, ingen RNG. Metoden (§4-not, "förslag, inte
- * låst"): mät sjöresan väst↔öst, hitta trängsta hexen (minsta landavstånd), blockera en
- * disk kring den, mät om-vägen. Kräver ≥2 landmassor (annars finns inget sund att stänga).
- */
-export function detourRatio(map: GameMap): number {
-  if (landmassComponents(map).length < 2) return 1;
-  const { width, height } = map;
-  const total = width * height;
-  // Väst-/östligaste havshex (bassängernas ytterpunkter). Tie-break: närmast mitthöjd.
-  let westCell = -1;
-  let eastCell = -1;
-  let westQ = Infinity;
-  let eastQ = -Infinity;
-  const midR = (height - 1) / 2;
-  for (let i = 0; i < total; i++) {
-    if (map.tiles[i].terrain !== "water") continue;
-    const q = i % width;
-    const r = Math.floor(i / width);
-    if (q < westQ || (q === westQ && Math.abs(r - midR) < Math.abs(Math.floor(westCell / width) - midR))) {
-      westQ = q;
-      westCell = i;
-    }
-    if (q > eastQ || (q === eastQ && Math.abs(r - midR) < Math.abs(Math.floor(eastCell / width) - midR))) {
-      eastQ = q;
-      eastCell = i;
+/** Vattenhexar som direkt gränsar till någon hex i `cells` (öns "sjöring"). */
+function waterRing(map: GameMap, cells: number[]): number[] {
+  const { width } = map;
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const c of cells) {
+    const q = c % width;
+    const r = Math.floor(c / width);
+    for (const [nq, nr] of neighbors(map, q, r)) {
+      const ni = idx(width, nq, nr);
+      if (map.tiles[ni].terrain === "water" && !seen.has(ni)) {
+        seen.add(ni);
+        out.push(ni);
+      }
     }
   }
-  if (westCell < 0 || eastCell < 0 || westCell === eastCell) return 1;
-  const targets = new Set<number>([eastCell]);
+  return out;
+}
+
+/**
+ * Omvägskvot (§4, arkipelag-anpassad): mäter det bästa KONTROLLERBARA sundet mellan de
+ * NÄRMASTE stora öarna. För det par av stora öar vars kuster ligger närmast (kortaste
+ * sjöväg mellan deras sjöringar): hitta trängsta hexen (minsta landavstånd) på vägen,
+ * blockera en disk kring den, mät om-vägen. Blockering som splittrar → cap (enda
+ * passagen = äkta chokepoint). Öppet hav runt om → kvot ≈ 1. Deterministiskt, ingen RNG.
+ */
+export function detourRatio(map: GameMap): number {
+  const { width, height } = map;
+  const total = width * height;
+  // Stora öar (topp 6 landmassor ≥ 80 celler) → kandidater för ett sund emellan.
+  const comps = landmassComponents(map)
+    .filter((c) => c.length >= 80)
+    .slice(0, 6);
+  if (comps.length < 2) return 1;
+  const rings = comps.map((c) => waterRing(map, c));
   const noBlock = new Uint8Array(total);
-  const first = seaBFS(map, [westCell], targets, noBlock);
-  if (!first) return 1; // bassängerna är inte sjöförbundna
+  // Närmaste ö-paret = minsta sjöavstånd mellan ringar (mest sannolikt ett sund).
+  let bestI = -1;
+  let bestJ = -1;
+  let bestDist = Infinity;
+  let bestFirst: { dist: number; path: number[] } | null = null;
+  for (let i = 0; i < comps.length; i++) {
+    if (rings[i].length === 0) continue;
+    for (let j = i + 1; j < comps.length; j++) {
+      if (rings[j].length === 0) continue;
+      const f = seaBFS(map, rings[i], new Set(rings[j]), noBlock);
+      if (f && f.dist < bestDist) {
+        bestDist = f.dist;
+        bestI = i;
+        bestJ = j;
+        bestFirst = f;
+      }
+    }
+  }
+  if (!bestFirst || bestI < 0) return 1;
   // Trängsta punkten på vägen = minsta avståndet till land.
   const ld = landDistanceField(map);
-  let choke = first.path[0];
+  let choke = bestFirst.path[0];
   let narrowest = Infinity;
-  for (const h of first.path) {
+  for (const h of bestFirst.path) {
     if (ld[h] < narrowest) {
       narrowest = ld[h];
       choke = h;
@@ -858,201 +877,118 @@ export function detourRatio(map: GameMap): number {
       if (hexDistance(q, r, cq, cr) <= rad) blocked[idx(width, q, r)] = 1;
     }
   }
-  const second = seaBFS(map, [westCell], targets, blocked);
-  if (!second) return DETOUR_CAP; // enda passagen → äkta chokepoint
-  return Math.min(DETOUR_CAP, second.dist / Math.max(1, first.dist));
+  const second = seaBFS(map, rings[bestI], new Set(rings[bestJ]), blocked);
+  if (!second) return DETOUR_CAP; // enda passagen mellan öarna → äkta chokepoint
+  return Math.min(DETOUR_CAP, second.dist / Math.max(1, bestFirst.dist));
 }
 
-/** Tyngdpunkt (q, r) för en landkomponent (medel av hexpositioner). */
-function centroidOf(cells: number[], width: number): { q: number; r: number } {
-  let sq = 0;
-  let sr = 0;
-  for (const c of cells) {
-    sq += c % width;
-    sr += Math.floor(c / width);
-  }
-  return { q: sq / cells.length, r: sr / cells.length };
+/** Form- och storleksstatistik för en landmassa (0.12b). */
+export interface LandmassStat {
+  /** Antal celler (yta). */
+  size: number;
+  /** Omkrets: antal cellkanter mot hav/utanför kartan. */
+  perimeter: number;
+  /**
+   * Formens oregelbundenhet: omkrets / √yta (skalinvariant). En perfekt cirkel har ~3.5;
+   * organiska, flikiga öar ligger klart högre → mått på "naturlig form", inte cirkel.
+   */
+  roughness: number;
 }
 
 /**
- * Ö-klustring (§3, H3): ligger öarna i en korridor mellan de två största massorna, eller
- * uniformt spridda? Korridoren = hexar inom `band` från segmentet mellan massornas
- * tyngdpunkter. Returnerar öhexantal, hur många som ligger i korridoren, och korridorens
- * andel av kartan (uniform baslinje). Klustring bevisas av inCorridor/islandCount ≫ andel.
+ * Statistik per landmassa (0.12b arkipelag): storlek + form-oregelbundenhet. Störst först.
+ * Används för att mäta att kartan har MÅNGA STORA öar med NATURLIGA (icke-cirkulära) former.
  */
-export function islandCorridorStats(map: GameMap, band = 4): { islandCount: number; inCorridor: number; corridorCells: number; totalCells: number } {
-  const comps = landmassComponents(map);
-  const total = map.width * map.height;
-  if (comps.length < 2) return { islandCount: 0, inCorridor: 0, corridorCells: 0, totalCells: total };
-  const a = centroidOf(comps[0], map.width);
-  const b = centroidOf(comps[1], map.width);
-  // Samplade punkter längs segmentet A→B.
-  const segLen = Math.max(1, Math.round(hexDistance(Math.round(a.q), Math.round(a.r), Math.round(b.q), Math.round(b.r))));
-  const inCorridorHex = (q: number, r: number): boolean => {
-    for (let s = 0; s <= segLen; s++) {
-      const t = s / segLen;
-      const pq = a.q + (b.q - a.q) * t;
-      const pr = a.r + (b.r - a.r) * t;
-      if (hexDistance(q, r, Math.round(pq), Math.round(pr)) <= band) return true;
-    }
-    return false;
-  };
-  let islandCount = 0;
-  let inCorridor = 0;
-  let corridorCells = 0;
-  for (let r = 0; r < map.height; r++) {
-    for (let q = 0; q < map.width; q++) {
-      const inC = inCorridorHex(q, r);
-      if (inC) corridorCells++;
-      if (map.tiles[idx(map.width, q, r)].island) {
-        islandCount++;
-        if (inC) inCorridor++;
-      }
-    }
-  }
-  return { islandCount, inCorridor, corridorCells, totalCells: total };
-}
-
-/** Cellgräns: landkomponenter mindre än detta flaggas som öar i SE-Asien-arketypen. */
-const SEA_ISLAND_MAX_CELLS = 40;
-
-/** Landkomponenter (index-listor, störst först) ur ett water-boolean-fält (under generering). */
-function landComponentsFromWater(map: { width: number; height: number }, water: boolean[]): number[][] {
+export function landmassStats(map: GameMap): LandmassStat[] {
   const { width } = map;
-  const total = width * map.height;
-  const comp = new Int32Array(total).fill(-1);
-  const out: number[][] = [];
-  for (let i = 0; i < total; i++) {
-    if (water[i] || comp[i] >= 0) continue;
-    const id = out.length;
-    const cells: number[] = [];
-    const stack = [i];
-    comp[i] = id;
-    while (stack.length) {
-      const cur = stack.pop()!;
-      cells.push(cur);
-      const q = cur % width;
-      const r = Math.floor(cur / width);
+  const out: LandmassStat[] = [];
+  for (const cells of landmassComponents(map)) {
+    let perimeter = 0;
+    for (const c of cells) {
+      const q = c % width;
+      const r = Math.floor(c / width);
+      // Varje riktning som INTE leder till en landhex (hav eller utanför kartan) = kant.
+      let landN = 0;
       for (const [nq, nr] of neighbors(map, q, r)) {
-        const ni = idx(width, nq, nr);
-        if (!water[ni] && comp[ni] < 0) {
-          comp[ni] = id;
-          stack.push(ni);
-        }
+        if (map.tiles[idx(width, nq, nr)].terrain !== "water") landN++;
       }
+      perimeter += 6 - landN;
     }
-    out.push(cells);
+    const size = cells.length;
+    out.push({ size, perimeter, roughness: perimeter / Math.sqrt(size) });
   }
-  out.sort((a, b) => b.length - a.length);
   return out;
 }
 
 /**
- * Flaggar bara SMÅ landkomponenter (< minMainlandCells) som öar (0.12, §2-3). De 2–3
- * stora massorna förblir grundningsbart fastland (island=false); ökedjan i sundet +
- * strökorn blir öar. Motsats till 0.6:s markIslands (som flaggade allt utom största).
+ * Höjdfält för sjö-arketypen (0.12b arkipelag-omtag): ORGANISKT fBm-värdesbrus —
+ * staplade oktaver av bilinjärt interpolerat slumpbrus (smoothstep) → naturliga,
+ * oregelbundna landformer (MÅNGA öar av varierande form), inte cirklar. En mild kubisk
+ * kantavtoning håller ramen mot hav så öar inte kapas av kanten. Deterministisk (rng).
  */
-function markSmallIslands(map: { width: number; height: number }, water: boolean[], minMainlandCells: number): boolean[] {
-  const { width } = map;
-  const total = width * map.height;
-  const island = new Array<boolean>(total).fill(false);
-  for (const comp of landComponentsFromWater(map, water)) {
-    if (comp.length < minMainlandCells) {
-      for (const i of comp) island[i] = true;
-    }
-  }
-  return island;
+function smoothStep(t: number): number {
+  return t * t * (3 - 2 * t);
 }
 
-/**
- * Höjdfält för SE-Asien-arketypen (§2): EN bred central landmassa som spänner hela
- * höjden vid `centerQ` (centra bortom över/underkant → når ramen), med väst- och
- * östbassäng (öppet hav) på var sida. generateSeaMap CARVAR sedan ett smalt sund tvärs
- * massan → två massor (nord/syd) med en äkta chokepoint mellan väst- och östbassängen.
- * Ibland en tredje mindre massa i en bassäng. Mild brus roughar kusten.
- */
-function buildSeaElevation(map: { width: number; height: number }, rng: Rng, centerQ: number): number[] {
+function buildArchipelagoElevation(map: { width: number; height: number }, rng: Rng): number[] {
   const { width, height } = map;
   const total = width * height;
-  const elev = new Array<number>(total).fill(0);
-  const radX = width * (0.33 + rng.next() * 0.05);
-  const radY = height * (0.62 + rng.next() * 0.05);
-  const continents = [{ q: centerQ, r: height * 0.5, radX, radY, amp: 1.1 }];
-  // Ibland en tredje mindre massa i väst- eller östbassängen (mer land att bygga på).
-  if (rng.next() < 0.5) {
-    continents.push({
-      q: width * (rng.next() < 0.5 ? 0.1 : 0.9),
-      r: height * (0.25 + rng.next() * 0.5),
-      radX: width * (0.1 + rng.next() * 0.05),
-      radY: height * (0.16 + rng.next() * 0.08),
-      amp: 0.95 + rng.next() * 0.15,
-    });
-  }
-  // Brus-bulor (få, mycket milda) för lätt organisk kust. Amplituden hålls under
-  // havsnivån i öppet vatten → de roughar bara kust, spretar INTE ut brus-öar (ökedjan
-  // i sundet ska dominera ö-bilden, §3 "öar i kedjor, inte strössel").
-  const bumps = Math.max(3, Math.floor(total / 620));
-  const noise: { q: number; r: number; amp: number; rad: number }[] = [];
-  for (let b = 0; b < bumps; b++) {
-    noise.push({
-      q: rng.next() * width,
-      r: rng.next() * height,
-      amp: 0.04 + rng.next() * 0.06,
-      rad: Math.min(width, height) * (0.05 + rng.next() * 0.05),
-    });
-  }
-  // Approximera pointy-top-hex → kartesiskt för elliptisk kontinentform.
-  const toCart = (dq: number, dr: number): { x: number; y: number } => ({ x: dq + dr * 0.5, y: dr * 0.8660254 });
-  for (let r = 0; r < height; r++) {
-    for (let q = 0; q < width; q++) {
-      let h = 0;
-      for (const c of continents) {
-        const { x, y } = toCart(q - c.q, r - c.r);
-        const nd = Math.sqrt((x / c.radX) ** 2 + (y / c.radY) ** 2);
-        if (nd < 1) h += c.amp * (1 - nd);
+  const elev = new Float64Array(total);
+  // Oktaver: stor cellstorlek = stora landmassor; mindre = kust-detalj. Amplituden
+  // avtar per oktav (fBm). Grundfrekvensen vald så att MÅNGA separata öar (inte en enda
+  // sammanhängande kontinent) uppstår när havsnivån skär mellan brustopparna.
+  const minDim = Math.min(width, height);
+  const octaves = [
+    { cell: Math.max(9, minDim / 9), amp: 1.0 },
+    { cell: Math.max(6, minDim / 16), amp: 0.62 },
+    { cell: Math.max(3.5, minDim / 28), amp: 0.36 },
+    { cell: Math.max(2.5, minDim / 46), amp: 0.2 },
+  ];
+  for (const oc of octaves) {
+    const gw = Math.ceil(width / oc.cell) + 2;
+    const gh = Math.ceil(height / oc.cell) + 2;
+    const grid = new Float64Array(gw * gh);
+    for (let i = 0; i < grid.length; i++) grid[i] = rng.next();
+    for (let r = 0; r < height; r++) {
+      for (let q = 0; q < width; q++) {
+        const gx = q / oc.cell;
+        const gy = r / oc.cell;
+        const x0 = Math.floor(gx);
+        const y0 = Math.floor(gy);
+        const tx = smoothStep(gx - x0);
+        const ty = smoothStep(gy - y0);
+        const v00 = grid[y0 * gw + x0];
+        const v10 = grid[y0 * gw + x0 + 1];
+        const v01 = grid[(y0 + 1) * gw + x0];
+        const v11 = grid[(y0 + 1) * gw + x0 + 1];
+        const top = v00 + (v10 - v00) * tx;
+        const bot = v01 + (v11 - v01) * tx;
+        elev[idx(width, q, r)] += oc.amp * (top + (bot - top) * ty);
       }
-      for (const c of noise) {
-        const d = hexDistance(q, r, c.q, c.r);
-        if (d < c.rad) h += c.amp * (1 - d / c.rad);
-      }
-      elev[idx(width, q, r)] = Math.max(0, h);
     }
   }
+  // Mild kant-avtoning (kubisk) → hav vid ramen, öar kapas inte av kartkanten. Hålls
+  // svag så land INTE koncentreras till en central klump (arkipelag, ej en kontinent).
+  const cx = (width - 1) / 2;
+  const cy = (height - 1) / 2;
+  const maxEdge = Math.max(cx, cy);
+  for (let r = 0; r < height; r++) {
+    for (let q = 0; q < width; q++) {
+      const edge = Math.max(Math.abs(q - cx) / maxEdge, Math.abs(r - cy) / maxEdge);
+      elev[idx(width, q, r)] *= Math.max(0, 1 - Math.pow(edge, 4) * 0.35);
+    }
+  }
+  // Normalisera 0..1.
   let max = 0;
-  for (const v of elev) if (v > max) max = v;
-  if (max > 0) for (let i = 0; i < total; i++) elev[i] /= max;
-  return elev;
-}
-
-/**
- * Carvar ett smalt SUND tvärs den centrala landmassan (§2-3): en 2-hexs horisontell
- * vattenkanal vid `straitR` som skär genom landet och kopplar ihop väst- och
- * östbassängen. Det delar massan i NORD + SYD → två grundningsbara massor med ett äkta
- * kontrollerbart sund emellan (blockera det → båda sidor måste segla runt via en bassäng).
- * Sår en liten ökedja mitt i sundet → "ön i sundet" blir spelets hetaste läge (§3).
- * Deterministiskt. Körs EFTER smoothCoast (som annars fyllt den smala kanalen).
- */
-function carveStrait(map: { width: number; height: number }, water: boolean[], straitR: number, centerQ: number, rng: Rng): void {
-  const { width, height } = map;
-  const rr = Math.max(1, Math.min(height - 4, Math.round(straitR)));
-  // Kanalen: 3 hexrader tvärs hela bredden → skär genom isthmusen, kopplar bassängerna.
-  // Bred nog att rymma en ökedja i MITTraden utan att den nuddar bankerna.
-  for (let dr = 0; dr <= 2; dr++) {
-    const r = rr + dr;
-    for (let q = 0; q < width; q++) water[idx(width, q, r)] = true;
+  let min = Infinity;
+  for (const v of elev) {
+    if (v > max) max = v;
+    if (v < min) min = v;
   }
-  // Ökedja i sundets mittrad nära centerQ: 4–6 små öar → grundningsbara lägen som
-  // kontrollerar passagen. Glest satta (≥2 isär) så segelbart vatten finns emellan och
-  // varje ö blir en EGEN liten komponent (flaggas som ö), inte en fastlandsutväxt.
-  const midRow = rr + 1;
-  const count = 4 + Math.floor(rng.next() * 3);
-  const spacing = 2;
-  const startQ = Math.round(centerQ - ((count - 1) * spacing) / 2);
-  for (let k = 0; k < count; k++) {
-    const iq = startQ + k * spacing + (rng.next() < 0.3 ? 1 : 0);
-    if (iq < 1 || iq >= width - 1) continue;
-    water[idx(width, iq, midRow)] = false; // en ö-hex i kanalens mitt (nuddar ej banken)
-  }
+  const range = max - min || 1;
+  const out = new Array<number>(total);
+  for (let i = 0; i < total; i++) out[i] = (elev[i] - min) / range;
+  return out;
 }
 
 /**
@@ -1080,10 +1016,12 @@ function smoothCoast(map: { width: number; height: number }, water: boolean[], p
 }
 
 /**
- * SE-Asien-generator (0.12 "Sundet", §2-4). Få stora massor + äkta sund + öar i kedjor.
- * Pipeline: kontinent-höjd → hav → slät kust → ökedja i sundet → kust → floder → terräng-
- * blobbar → resurser → markIslands. Terräng-/resurslagret återanvänder 0.11 exakt.
- * Deterministisk: samma seed → samma karta. Öar blir grundningsbara (markIslands flaggar).
+ * Sjö-generator (0.12 "Sundet", arkipelag-omtag 0.12b). MÅNGA stora öar av NATURLIGA,
+ * varierande former via fBm-brus (inga cirklar, ingen carvad kanal). Straiten mellan
+ * närliggande stora öar uppstår NATURLIGT; grafmåtten (detourRatio m.fl.) väljer den
+ * karta som både har ett kontrollerbart sund och en organisk arkipelag. Pipeline:
+ * fBm-höjd → hav → slät kust → kust → floder → öar (klassisk markIslands: störst =
+ * fastland, resten = grundningsbara öar) → terräng-blobbar → resurser. Deterministisk.
  */
 export function generateSeaMap(seed: number, params: MapGenParams): GameMap {
   const { width, height, waterFraction, forestFraction, hillsFraction, mountainFraction, resourceDensity } = params;
@@ -1091,21 +1029,16 @@ export function generateSeaMap(seed: number, params: MapGenParams): GameMap {
   const map = { width, height };
   const total = width * height;
 
-  // Sundets läge: q-mitten (var isthmusen ligger) + r (var kanalen carvas).
-  const centerQ = width * (0.5 + (rng.next() - 0.5) * 0.16);
-  const straitR = height * (0.5 + (rng.next() - 0.5) * 0.24);
-
-  // 1. Höjd (en bred central landmassa) + hav.
-  const elev = buildSeaElevation(map, rng, centerQ);
+  // 1. Organiskt fBm-höjdfält → hav.
+  const elev = buildArchipelagoElevation(map, rng);
   const seaLevel = seaLevelForFraction(elev, waterFraction);
   const water: boolean[] = new Array(total);
   for (let i = 0; i < total; i++) water[i] = elev[i] <= seaLevel;
 
-  // 2. Slät kust (bevarar breda hav) → 3. carva sundet (delar massan → nord/syd + ökedja).
-  smoothCoast(map, water, 2);
-  carveStrait(map, water, straitR, centerQ, rng);
+  // 2. Slät kust (erodera 1-hexs nubbar/insjöar; bevarar breda sund mellan öarna).
+  smoothCoast(map, water, 1);
 
-  // 4. Kust: landhex som gränsar till hav.
+  // 3. Kust: landhex som gränsar till hav.
   const coast: boolean[] = new Array(total).fill(false);
   for (let r = 0; r < height; r++) {
     for (let q = 0; q < width; q++) {
@@ -1120,7 +1053,7 @@ export function generateSeaMap(seed: number, params: MapGenParams): GameMap {
     }
   }
 
-  // 5. Floder (samma flödesackumulering som 0.6).
+  // 4. Floder (samma flödesackumulering som 0.6).
   const { flow } = accumulateFlow(map, elev, water);
   const landFlows: number[] = [];
   for (let i = 0; i < total; i++) if (!water[i]) landFlows.push(flow[i]);
@@ -1132,11 +1065,11 @@ export function generateSeaMap(seed: number, params: MapGenParams): GameMap {
     for (let i = 0; i < total; i++) if (!water[i] && flow[i] >= threshold) river[i] = true;
   }
 
-  // 6. Öar: bara SMÅ landkomponenter flaggas (§2-3). De 2–3 stora massorna är
-  // grundningsbart fastland (island=false); ökedjan + strökorn (< tröskel) = öar.
-  const island = markSmallIslands(map, water, SEA_ISLAND_MAX_CELLS);
+  // 5. Öar: klassisk komponentanalys → största massan = fastland, ALLA övriga = öar
+  // (grundningsbara via scoreSites includeIslands). MÅNGA stora öar (arkipelag).
+  const island = markIslands(map, water);
 
-  // 7. Terräng-blobbar (berg/kullar/skog) + 8. resurser — 0.11 oförändrat.
+  // 6. Terräng-blobbar (berg/kullar/skog) + 7. resurser — 0.11 oförändrat.
   const terrain: Terrain[] = new Array(total);
   for (let i = 0; i < total; i++) terrain[i] = water[i] ? "water" : "plain";
   const seedBlobs = (kind: Terrain, fraction: number, blobCount: number) => {
@@ -1316,34 +1249,37 @@ export function resolveMap(config: SimConfig): GameMap | null {
   return generateBalancedMap(config.seed, params, sizing, harvestRadius, config.basePrices, players, excl).map;
 }
 
-// ---- SE-Asien: grafmått som regenereringsvillkor (§4) ----------------------
+// ---- Sjö-arketyp: grafmått som regenereringsvillkor (§4) --------------------
 
-/** Grafmått-villkor som SE-Asien-generatorn regenererar tills de klaras (§4). */
+/** Grafmått-villkor som sjö-generatorn (arkipelag) regenererar tills de klaras (§4). */
 export interface SeaShapeConstraints {
-  /** Kräv minst denna omvägskvot på ≥1 passage (äkta kontrollerbart sund). */
+  /** Kräv minst denna omvägskvot på ≥1 passage (ett kontrollerbart sund bland öarna). */
   minDetourRatio: number;
   /** Kustandel-intervall (låg = kontinental, hög = skärgård). */
   coastFractionMin: number;
   coastFractionMax: number;
-  /** Antal landmassor ≥ largeLandmassMinCells som krävs (2–3 stora). */
+  /** Antal landmassor ≥ largeLandmassMinCells som krävs (MÅNGA stora öar). */
   minLargeLandmasses: number;
   /** Cellgräns för att en landmassa ska räknas som "stor". */
   largeLandmassMinCells: number;
+  /** Min medel-oregelbundenhet (omkrets/√yta) för de stora öarna → NATURLIGA former, ej cirklar. */
+  minLargeIslandRoughness: number;
 }
 
-/** Resultat av en balanserad SE-Asien-generering (grafmått för telemetri/tester). */
+/** Resultat av en balanserad sjö-generering (grafmått för telemetri/tester). */
 export interface BalancedSeaMap extends BalancedMap {
   detourRatio: number;
   coastFraction: number;
   largeLandmasses: number;
+  meanRoughness: number;
 }
 
 /**
- * Genererar en SE-Asien-karta med grafmåtten (§4) som regenereringsvillkor: kräver ≥1
- * kontrollerbart sund (omvägskvot), kustandel i intervall, 2–3 stora massor OCH N×spelare
- * dugliga startlägen (öar inräknade). Klaras inte alla → nästa seed-inkrement (som 0.6:s
- * generateBalancedMap). Ger upp efter maxRegenAttempts → bästa försöket (flest dugliga,
- * sedan högst omvägskvot). Deterministisk.
+ * Genererar en sjö-karta (arkipelag) med grafmåtten (§4) som regenereringsvillkor: kräver
+ * ≥1 kontrollerbart sund (omvägskvot), kustandel i intervall, MÅNGA stora öar med
+ * NATURLIGA former (oregelbundenhet) OCH N×spelare dugliga startlägen (öar inräknade).
+ * Klaras inte alla → nästa seed-inkrement (som 0.6:s generateBalancedMap). Ger upp efter
+ * maxRegenAttempts → bästa försöket (flest dugliga, sedan högst omvägskvot). Deterministisk.
  */
 export function generateBalancedSeaMap(
   seed: number,
@@ -1367,8 +1303,10 @@ export function generateBalancedSeaMap(
     const scoreRatio = median > 0 ? top / median : Infinity;
     const ratio = detourRatio(map);
     const cf = coastFraction(map);
-    const comps = landmassComponents(map);
-    const large = comps.filter((c) => c.length >= constraints.largeLandmassMinCells).length;
+    const stats = landmassStats(map);
+    const largeStats = stats.filter((s) => s.size >= constraints.largeLandmassMinCells);
+    const large = largeStats.length;
+    const meanRoughness = large > 0 ? largeStats.reduce((a, s) => a + s.roughness, 0) / large : 0;
     const candidate: BalancedSeaMap = {
       map,
       seed: s,
@@ -1378,13 +1316,15 @@ export function generateBalancedSeaMap(
       detourRatio: ratio,
       coastFraction: cf,
       largeLandmasses: large,
+      meanRoughness,
     };
     const passes =
       viable >= need &&
       ratio >= constraints.minDetourRatio &&
       cf >= constraints.coastFractionMin &&
       cf <= constraints.coastFractionMax &&
-      large >= constraints.minLargeLandmasses;
+      large >= constraints.minLargeLandmasses &&
+      meanRoughness >= constraints.minLargeIslandRoughness;
     if (passes) return candidate;
     // Bästa: flest dugliga, sedan högst omvägskvot (behåll det tydligaste sundet).
     if (!best || viable > best.viableStarts || (viable === best.viableStarts && ratio > best.detourRatio)) {

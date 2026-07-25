@@ -7,7 +7,7 @@ import {
   detourRatio,
   coastFraction,
   landmassComponents,
-  islandCorridorStats,
+  landmassStats,
   generateBalancedSeaMap,
   mapSizeForPlayers,
   hexDistance,
@@ -168,16 +168,37 @@ describe("0.12 — test:chokepoint-exists (sund kan kontrolleras, H2)", () => {
   });
 });
 
-describe("0.12 — test:island-chains (öar i kedjor, inte strössel, H3)", () => {
-  it("småöar klustrar i sundets korridor, inte uniformt spridda", () => {
-    for (const seed of [1, 2, 3]) {
-      const map = resolveMap(createMapConfig(seed, { dynamics: true, distance: true }))!;
-      const s = islandCorridorStats(map, 6);
-      expect(s.islandCount, `seed ${seed}`).toBeGreaterThan(0);
-      const clusterShare = s.inCorridor / s.islandCount;
-      const uniformBaseline = s.corridorCells / s.totalCells;
-      // Klustrat: andelen öar i korridoren är mångfaldigt högre än korridorens yta-andel.
-      expect(clusterShare, `seed ${seed}`).toBeGreaterThan(uniformBaseline * 3);
+describe("0.12 — test:many-large-islands (stor karta, många stora öar)", () => {
+  const seeds = [1, 2, 3, 7, 42];
+
+  it("levererar flera stora öar på en väsentligt större karta över flera seeds", () => {
+    for (const seed of seeds) {
+      const cfg = createMapConfig(seed, { dynamics: true, distance: true });
+      const map = resolveMap(cfg)!;
+      // Väsentligt större karta än 0.11 (2400) — arkipelag med gott om rum.
+      expect(map.width * map.height, `seed ${seed} area`).toBeGreaterThan(6000);
+      const large = landmassStats(map).filter((s) => s.size >= cfg.seaShape!.largeLandmassMinCells);
+      // Flera STORA öar (inte en enda kontinent, inte bara strössel).
+      expect(large.length, `seed ${seed} large islands`).toBeGreaterThanOrEqual(cfg.seaShape!.minLargeLandmasses);
+      // Många landmassor totalt (arkipelag).
+      expect(landmassComponents(map).length, `seed ${seed} masses`).toBeGreaterThanOrEqual(6);
+    }
+  });
+});
+
+describe("0.12 — test:natural-shapes (öar har naturliga, ej cirkulära former)", () => {
+  const seeds = [1, 2, 3, 7, 42];
+
+  it("de stora öarna har oregelbundna (icke-cirkulära) kustlinjer över flera seeds", () => {
+    for (const seed of seeds) {
+      const cfg = createMapConfig(seed, { dynamics: true, distance: true });
+      const map = resolveMap(cfg)!;
+      const large = landmassStats(map).filter((s) => s.size >= cfg.seaShape!.largeLandmassMinCells);
+      expect(large.length, `seed ${seed}`).toBeGreaterThan(0);
+      const meanRoughness = large.reduce((a, s) => a + s.roughness, 0) / large.length;
+      // Roughness = omkrets/√yta. En perfekt cirkel ≈ 3.5; organiska öar klart högre.
+      // Tröskeln (config) bevisar att formerna INTE är cirklar utan naturligt flikiga.
+      expect(meanRoughness, `seed ${seed} roughness`).toBeGreaterThanOrEqual(cfg.seaShape!.minLargeIslandRoughness);
     }
   });
 });
@@ -185,7 +206,7 @@ describe("0.12 — test:island-chains (öar i kedjor, inte strössel, H3)", () =
 describe("0.12 — test:map-shape (kustandel + landmassefördelning)", () => {
   const seeds = [1, 2, 3, 7, 42];
 
-  it("kustandel och antal stora massor ligger i sina intervall över flera seeds", () => {
+  it("kustandel och antal stora öar ligger i sina intervall över flera seeds", () => {
     for (const seed of seeds) {
       const cfg = createMapConfig(seed, { dynamics: true, distance: true });
       const map = resolveMap(cfg)!;
@@ -193,9 +214,8 @@ describe("0.12 — test:map-shape (kustandel + landmassefördelning)", () => {
       expect(cf, `seed ${seed} coastFrac`).toBeGreaterThanOrEqual(cfg.seaShape!.coastFractionMin);
       expect(cf, `seed ${seed} coastFrac`).toBeLessThanOrEqual(cfg.seaShape!.coastFractionMax);
       const large = landmassComponents(map).filter((c) => c.length >= cfg.seaShape!.largeLandmassMinCells).length;
-      // 2–3 stora massor (Malacka-arketyp), inte en enda klump och inte skärgård.
+      // Arkipelag: flera stora öar (undre gräns från config); ingen övre klump-gräns.
       expect(large, `seed ${seed} large`).toBeGreaterThanOrEqual(cfg.seaShape!.minLargeLandmasses);
-      expect(large, `seed ${seed} large`).toBeLessThanOrEqual(4);
     }
   });
 });
@@ -227,22 +247,25 @@ describe("0.12 — test:islands-are-foundable (öar är grundningsbara)", () => 
     }
     expect(islandHex, "en ö ska finnas").not.toBeNull();
 
-    // (a) Grunda fastland inom räckvidd av ön (utanför ensamrätten), grunda sedan ön.
-    let mainland: { x: number; y: number } | null = null;
-    for (let y = 0; y < map.height && !mainland; y++) {
+    // (a) Grunda ett läge inom räckvidd av ön (utanför ensamrätten), grunda sedan ön.
+    // Basläget kan vara valfritt land (fastland ELLER annan ö) — poängen är att ön
+    // därefter validerar som grundningsbar inom räckvidd.
+    let nearLand: { x: number; y: number } | null = null;
+    for (let y = 0; y < map.height && !nearLand; y++) {
       for (let x = 0; x < map.width; x++) {
         const t = map.tiles[y * map.width + x];
-        if (t.terrain === "water" || t.island) continue;
+        if (t.terrain === "water") continue;
+        if (x === islandHex!.x && y === islandHex!.y) continue;
         const d = hexDistance(x, y, islandHex!.x, islandHex!.y);
         if (d > excl && d <= range) {
-          mainland = { x, y };
+          nearLand = { x, y };
           break;
         }
       }
     }
-    expect(mainland, "ett fastlandsläge nära ön ska finnas").not.toBeNull();
+    expect(nearLand, "ett landläge nära ön ska finnas").not.toBeNull();
 
-    engine.applyAction({ type: "foundCity", ownerId: "t", x: mainland!.x, y: mainland!.y });
+    engine.applyAction({ type: "foundCity", ownerId: "t", x: nearLand!.x, y: nearLand!.y });
     expect(engine.getState().cities.length).toBe(1);
     engine.applyAction({ type: "foundCity", ownerId: "t", x: islandHex!.x, y: islandHex!.y });
     // Ön grundades (inom path-/hex-räckvidd via sjöhopp) → nu 2 städer.
@@ -267,21 +290,21 @@ describe("0.12 — test:islands-are-foundable (öar är grundningsbara)", () => 
     }
     expect(islandHex).not.toBeNull();
 
-    // Ett fastlandsläge LÅNGT (> rangeRadius) från ön.
-    let farMainland: { x: number; y: number } | null = null;
-    for (let y = 0; y < map.height && !farMainland; y++) {
+    // Ett landläge LÅNGT (> rangeRadius) från ön.
+    let farLand: { x: number; y: number } | null = null;
+    for (let y = 0; y < map.height && !farLand; y++) {
       for (let x = 0; x < map.width; x++) {
         const t = map.tiles[y * map.width + x];
-        if (t.terrain === "water" || t.island) continue;
+        if (t.terrain === "water") continue;
         if (hexDistance(x, y, islandHex!.x, islandHex!.y) > range) {
-          farMainland = { x, y };
+          farLand = { x, y };
           break;
         }
       }
     }
-    expect(farMainland, "ett fjärran fastlandsläge ska finnas").not.toBeNull();
+    expect(farLand, "ett fjärran landläge ska finnas").not.toBeNull();
 
-    engine.applyAction({ type: "foundCity", ownerId: "t", x: farMainland!.x, y: farMainland!.y });
+    engine.applyAction({ type: "foundCity", ownerId: "t", x: farLand!.x, y: farLand!.y });
     expect(engine.getState().cities.length).toBe(1);
     // Ön ligger utom räckvidd från den enda egna staden → avvisas tyst.
     engine.applyAction({ type: "foundCity", ownerId: "t", x: islandHex!.x, y: islandHex!.y });

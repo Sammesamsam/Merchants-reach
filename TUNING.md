@@ -797,25 +797,27 @@ framtidsriktning — flod-hamn är byggbar men inert tills floder blir farbart v
 kapacitet som andra spak, hamn-pacing (tunas efter speltest), tull (egen milstolpe — 0.13 sätter
 bara upp den ägda, gatade infrastrukturen). **Kvar M1-verifiering:** Samuels speltest (DoD §9).
 
-## 0.14 "Rektangeln" — kartan fyller rutan (axial-romb → offset-rektangel) (SPEC, ingen kod)
+## 0.14 "Kartvyn" — rektangulär projektion + kart-fokus + zoom (SPEC, ingen kod)
 
 > Spec: [`docs/prototyp-0.14-rektangeln-claude-code.md`](docs/prototyp-0.14-rektangeln-claude-code.md).
-> Den axiala projektionen (`px = √3·size·(q + r/2)`) skjuvar varje rad en halv hex → kartan renderas
-> som en **romb** och lämnar tomma triangelhörn i canvasen (inget är obyggt — alla `width×height`
-> hexar finns; de ligger bara utanför rombens fotavtryck). 0.14 byter koordinatkonvention till
-> **odd-r offset** så fotavtrycket blir en **rektangel**. Ren refaktor, ingen ny mekanik.
->
-> **Kostnad:** `neighbors`/`hexDistance`/projektion byter till offset → varje genererad karta ändras
-> → **alla kart-tester rebaselinas** (nya väntevärden, ej försvagade). Classic + GreedyBot 78691 orörda.
+> Tre delar om samma vy: **(1) Rektangeln** — axial-romb → odd-r offset så kartan fyller rutan
+> (tomma triangelhörn försvinner); ren refaktor men **alla kart-tester rebaselinas** (varje seed ger
+> ny karta). **(2) Kartan som hjälte** — rensa gammal chrome (dubbla stats: global classic-topbar
+> `50 000` vs kart-toolbar `15 000`; inaktuell "prototyp 0.3"-etikett), kartan blir standardvy + den
+> dominerande ytan, sekundärpaneler ovanför/under. **(3) Zoom & panorering** — hjul/knappar/passa-in,
+> lagom default. Del 2–3 = rent vy-state (INGEN motorpåverkan, inga tester). Classic + GreedyBot 78691 orörda.
 
 | Parameter | Värde | Roll |
 |---|---|---|
-| offset-paritet (odd/even-r) | _TBD (välj vid bygget)_ | vilken rad förskjuts en halv hex |
-| mapSizing (baseArea/perPlayerArea) | _ev. omkalibrering_ | rektangeln exponerar gamla hörn som spelbara |
-| seaShape-trösklar (detour/kust/landmassor) | _ev. omkalibrering_ | mät mot ny form EFTER rebaseline, ej före |
+| offset-paritet (odd/even-r) | _TBD (välj vid bygget)_ | vilken rad förskjuts en halv hex (Del 1) |
+| mapSizing (baseArea/perPlayerArea) | _ev. omkalibrering_ | rektangeln exponerar gamla hörn som spelbara (Del 1) |
+| seaShape-trösklar (detour/kust/landmassor) | _ev. omkalibrering_ | mät mot ny form EFTER rebaseline, ej före (Del 1) |
+| zoom-clamp + default | _TBD (lagom vid bygget)_ | min/max-zoom + startnivå (Del 3, vy-state) |
 
 **Nya tester (spec §4):** map-fills-rectangle, offset-neighbors (kub-bijektion), distance-preserved,
-click-round-trip. **Rebaseline:** kartan/mapgen/resources/geography/coastLocations/contested/sundet +
-karta-dynamik (tiers/submarket/pacing/migration). **Ej löst i spec:** paritet, kartstorlek-omkalibrering.
+click-round-trip (även vid zoom≠1). **Rebaseline (Del 1):** kartan/mapgen/resources/geography/
+coastLocations/contested/sundet + karta-dynamik (tiers/submarket/pacing/migration). **Del 2–3 rör
+inga tester.** **Ej löst i spec:** paritet, kartstorlek-omkalibrering, CSS-transform vs om-rendering
+för zoom, classic-vyns öde (demota vs avveckla).
 
 

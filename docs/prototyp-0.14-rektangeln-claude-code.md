@@ -1,30 +1,36 @@
-# The Merchant's Reach — Prototyp 0.14 "Rektangeln"
+# The Merchant's Reach — Prototyp 0.14 "Kartvyn"
 ## Spec för Claude Code
 
-> **Namn provisoriskt** ("Rektangeln" = kartan fyller rutan). Byt gärna (t.ex. "Vidderna", "Kartrutan").
+> **Namn provisoriskt** ("Kartvyn" = kartan i fokus). Tidigare arbetsnamn "Rektangeln". Byt gärna.
 >
-> **Kontext:** Kartan lagras och ritas i **axiala hex‑koordinater** (0.6 "Kartan"). Projektionen
-> [`axialToPixel`](../src/engine/map.ts) är `px = √3·size·(q + r/2)`, `py = 1,5·size·r` — `+ r/2`
-> förskjuter varje rad en halv hex åt höger, kumulativt. Ett `width × height`‑rutnät i (q, r) blir
-> därför en **parallellogram (romb)** i pixelrymden: den rektangulära canvasen får tomma trianglar
-> uppe‑vänster och nere‑höger. Kartan är **fullt genererad** (alla `width × height` hexar har
-> terräng) — trianglarna är inte obyggd karta, de ligger bara utanför rombens fotavtryck. Samuel
+> **Tema:** göra **kartvyn till spelets centrum**. Tre delar som hör ihop (alla om samma vy):
+> 1. **Rektangeln** — byt projektion axial‑romb → offset‑rektangel så kartan fyller rutan (§1–§4).
+> 2. **Kartan som hjälte** — rensa gammal chrome, kartan blir standardvyn och den dominerande ytan (§9).
+> 3. **Zoom & panorering** — zooma till en lagom nivå, panorera, passa in (§10).
+>
+> Del 1 är en koordinatmodell‑refaktor (med test‑rebaseline). Del 2–3 är rent UI/vy‑state (rör INTE
+> motorn → ingen test‑rebaseline). De kan byggas i den ordningen, var för sig, med grön svit emellan.
+>
+> **Kontext (Del 1):** Kartan lagras och ritas i **axiala hex‑koordinater** (0.6 "Kartan").
+> Projektionen [`axialToPixel`](../src/engine/map.ts) är `px = √3·size·(q + r/2)`, `py = 1,5·size·r`
+> — `+ r/2` förskjuter varje rad en halv hex åt höger, kumulativt. Ett `width × height`‑rutnät i
+> (q, r) blir därför en **parallellogram (romb)** i pixelrymden: den rektangulära canvasen får tomma
+> trianglar uppe‑vänster och nere‑höger. Kartan är **fullt genererad** (alla `width × height` hexar
+> har terräng) — trianglarna är inte obyggd karta, de ligger bara utanför rombens fotavtryck. Samuel
 > vill att kartan **fyller rektangeln** (mindre bortkastad yta, mer läsbar, mer spelbar kant).
 >
-> **Kärnan:** byt kartans koordinatkonvention från **axial‑romb** till **offset‑rektangel** (odd‑r).
-> Hexmatematiken (grannar, avstånd) förblir kubbaserad — bara *vilka* (col, row) som är giltiga och
-> *hur* de projiceras till pixlar ändras. Cellantalet är oförändrat (`width × height`); det är
-> FORMEN (romb → rektangel) och pixelprojektionen som ändras.
+> **Kärnan (Del 1):** byt kartans koordinatkonvention från **axial‑romb** till **offset‑rektangel**
+> (odd‑r). Hexmatematiken (grannar, avstånd) förblir kubbaserad — bara *vilka* (col, row) som är
+> giltiga och *hur* de projiceras till pixlar ändras. Cellantalet är oförändrat (`width × height`);
+> det är FORMEN (romb → rektangel) och pixelprojektionen som ändras.
 >
-> **Karaktär:** detta är en **koordinatmodell‑refaktor**, inte en ny spelmekanik. En hypotes ändå:
-> *en rektangulär karta använder skärmen bättre och gör kanterna spelbara utan att ändra känslan*.
-> Grov balans, inga nya tuning‑rattar. **Bygg INGEN kod på detta dokument i detta pass** (leverans =
-> spec). Koden byggs i ett senare pass.
+> **Karaktär:** en refaktor + vy‑förbättring, ingen ny spelmekanik. Grov balans, inga nya tuning‑
+> rattar. **Bygg INGEN kod på detta dokument i detta pass** (leverans = spec). Koden byggs senare.
 >
-> **Beroende:** ingen ny mekanik krävs, men eftersom generering vilar på `neighbors`/`hexDistance`
-> ändras **varje genererad karta** → alla kart‑baserade tester måste **rebaselinas** (nya förväntade
-> värden). Detta är milstolpens verkliga kostnad. Classic‑läget (kartlöst) och **GreedyBot‑vakten
-> (netWorth 78691)** är oberörda — de saknar karta.
+> **Beroende:** Del 1: eftersom generering vilar på `neighbors`/`hexDistance` ändras **varje genererad
+> karta** → alla kart‑baserade tester **rebaselinas** (nya förväntade värden). Classic‑läget
+> (kartlöst) och **GreedyBot‑vakten (netWorth 78691)** är oberörda. Del 2–3: inga tester påverkas
+> (vy‑state). Zoom/pan bygger på Del 1:s `pixelToOffset` (klick‑invers måste räkna bort zoom+pan).
 
 ---
 
@@ -111,17 +117,78 @@ fortsätter allt ovanpå fungera — utan att röra grundning, pathfinding eller
 
 ---
 
-## 5. UI
+## 5. Rendering — pure hex‑ritning
 
 - Kartan fyller canvasen utan sneda tomrum; hexar förblir regelbundna (pointy‑top). Klick/hover,
   hex‑ringar (ensamrätt/omland), rutt‑ och sjöleder samt hamn‑glyfen (0.13) ritas oförändrat via den
-  nya projektionen. Ingen ny panel; ren visuell uppstädning.
+  nya projektionen. Ingen ny panel här; ren geometrisk uppstädning.
 - Verifiera i browsern: karta fyller rutan, grundning/klick träffar rätt hex, rutter/paket följer
   path längs de nya positionerna.
 
 ---
 
-## 6. Medvetet öppna frågor (lös vid bygget)
+## 6. UI‑refokus — kartan som hjälte (Del 2, rent vy)
+
+**Problem (audit 2026‑07‑26):** appen har TVÅ lager av chrome. Den globala topbaren
+([`index.html`](../index.html) `.topbar`) byggdes för *classic*‑spelet (0.3) och ligger kvar i
+kartläget → dubbla stats (global visar classic‑controllerns `50 000`, kartans egen `15 000`),
+inaktuell versionsetikett, och kartan (hjälten) kläms mellan två verktygsrader + en 340 px sidopanel.
+
+**Audit — behåll / gammalt:**
+
+| Del | Var | Verdikt |
+|---|---|---|
+| Titel ⚓ + "The Merchant's Reach" | topbar | Behåll (identitet, förminskad) |
+| Undertext "Investeraren — prototyp 0.3" | topbar | **Gammal** — ta bort/uppdatera versionsetikett |
+| Stats Netto/Kassa/Dag (`50 000`, classic) | topbar | **Gammal i kartläge** — dubblett, dölj |
+| Play/Steg/Hastighet/Debug | topbar | Redan dolda i kartläge (CSS) — mönstret dubblerat |
+| Classic/Karta‑växlare | topbar | Behåll (förenkla, ev. flytta in i kart‑toppbaren) |
+| Hela **classic‑vyn** (0.3, 3 fasta städer, SVG‑leder) | `#classic-view` | **Gammal** — referens/testbädd; demota, kartan blir standardvy |
+| Seed + Ny karta | mv‑toolbar | Behåll (kompakt) |
+| Play/Steg/Hastighet | mv‑toolbar | Behåll (enda tidkontrollen) |
+| Stats Netto/Kassa/Dag/Rival (`15 000`) | mv‑toolbar | Behåll som ENDA statsraden |
+| Grunda‑toggle | mv‑toolbar | Behåll |
+| Debug | mv‑toolbar | Behåll, dev‑only |
+| **Canvas** | canvas‑wrap | **Hjälten** — förstora + zoom (§7) |
+| +$‑floats, rival‑event | canvas‑wrap | Behåll (overlay) |
+| Legend (lång textrad) | canvas‑wrap | Komprimera/fäll |
+| Sidopanel: Grunda/Bygg‑kort | mv‑panel | Behåll (kontextåtgärder) |
+| Sidopanel: Rutter | mv‑panel | Behåll |
+| Sidopanel: Logg | mv‑panel | Behåll, kortare |
+| Sidopanel: Analys/CSV/orsakslogg | mv‑panel | Dev‑only — dölj utan debug |
+
+**Mållayout (kartan som hjälte):**
+- **Kartan blir standardvyn** (starta i kartläge, inte classic). Classic nås via växlaren men är ej default.
+- **En slank toppbar** (en rad): mini‑titel + Classic/Karta‑växel + Play/Steg/Hastighet + Seed/Ny
+  karta + Grunda + stats inline. **Ingen andra stats‑rad** (ta bort den globala i kartläge).
+- **Kartan fyller resten av viewporten** (full bredd, stor höjd) — "allt annat anpassar sig ovanför
+  eller under" (Samuel). Sekundära paneler (Rutter/Logg/Bygg) som **fällbar panel/drawer** eller ett
+  tunt fält under kartan, så den behåller ytan.
+- **Rensa gammal chrome:** dölj globala `.stats` i kartläge (finns redan CSS‑mönster för play/step),
+  uppdatera/ta bort "prototyp 0.3"‑etiketten, dölj Analys‑sektionen utan `debug`.
+- **Rör inte motorn:** allt är layout/DOM/CSS. Inga tester påverkas.
+
+---
+
+## 7. Zoom & panorering (Del 3, rent vy)
+
+- **Mål:** zooma kartan till en **lagom** nivå (default = passa hela kartan i vyn), zooma in för
+  detalj, panorera när inzoomad. Ren vy‑state ovanpå canvas‑renderingen — ingen motorpåverkan.
+- **Kontroller:** +/−‑knappar, **scroll‑hjul** (zooma mot muspekaren), **drag** för att panorera när
+  inzoomad, och en **"passa in"**‑knapp (fit‑to‑view). Min/max‑clamp (t.ex. 0.5×–3×) + lagom default.
+- **Två implementationsvägar (välj vid bygget):**
+  - *(a) CSS‑transform* på canvas (`transform: scale()+translate()` i en `overflow:hidden`‑wrap):
+    billigt, ingen om‑rendering; men `image-rendering:pixelated` → blockig vid inzoom ("fult är fint").
+  - *(b) Om‑rendering vid variabel `HEX`‑storlek:* skarpt vid alla nivåer men ritar om vid zoom.
+  - Förslag: börja med (a) (enklast), byt till (b) om skärpan stör.
+- **Klick/hover med zoom+pan:** hit‑testet måste **räkna bort** zoom‑skalan och pan‑offseten innan
+  `pixelToOffset` (§2). Detta är den enda kopplingen till Del 1 — gör pixel↔hex‑inversen zoom‑medveten.
+- **Determinism/tester:** zoom/pan är rent presentationstillstånd (ingen RNG, ingen motor) → **ingen
+  test‑rebaseline**. Ett litet interaktionstest (klick träffar rätt hex vid zoom ≠ 1) räcker.
+
+---
+
+## 8. Medvetet öppna frågor (lös vid bygget)
 
 - **odd‑r vs even‑r:** vilken paritet förskjuts? (Kosmetiskt; välj en och håll fast.)
 - **Kartstorleks‑omkalibrering:** rektangeln exponerar de gamla hörnen som spelbara → `mapSizing`
@@ -131,27 +198,36 @@ fortsätter allt ovanpå fungera — utan att röra grundning, pathfinding eller
   någon matte är renare i kub — men kartans publika konvention blir offset.
 - **Migreringsordning:** en central cutover (tre primitiver + projektion) vs stegvis bakom flagga.
   Flagga läcker komplexitet in i determinismvakterna → förslag: ren cutover + medveten rebaseline.
+- **UI (Del 2):** ska classic‑vyn behållas som referensläge eller avvecklas helt? Förslag: behåll
+  bakom växlaren tills vidare, men kartan default. Drawer vs fält‑under‑kartan för sekundärpaneler.
+- **Zoom (Del 3):** CSS‑transform (a) vs om‑rendering (b); default‑zoomnivå ("lagom"); pan‑gränser.
 
 ---
 
-## 7. Definition of done
+## 9. Definition of done
 
-- `neighbors`/`hexDistance`/projektion/canvas/klick omskrivna till offset (rektangel); nya §4‑tester
-  gröna; hela den gamla kart‑sviten rebaselinad och grön; **classic byte‑identiskt; GreedyBot 78691
-  orörd; determinism per seed intakt**.
-- Samuels visuella verifiering: kartan fyller rutan, kanterna är spelbara, klick/rutter träffar rätt.
+- **Del 1 (Rektangeln):** `neighbors`/`hexDistance`/projektion/canvas/klick omskrivna till offset
+  (rektangel); nya §4‑tester gröna; hela den gamla kart‑sviten rebaselinad och grön; **classic
+  byte‑identiskt; GreedyBot 78691 orörd; determinism per seed intakt**.
+- **Del 2 (Kartan som hjälte):** dubbla stats/versionsetikett borta i kartläge; kartan är standardvy
+  och den dominerande ytan; sekundärpaneler anpassar sig ovanför/under; Analys döljs utan debug.
+- **Del 3 (Zoom):** zooma (knappar + hjul), panorera, passa in; klick träffar rätt hex vid zoom ≠ 1;
+  lagom default. Rent vy‑state — inga tester påverkade.
+- Samuels visuella verifiering: kartan fyller rutan, dominerar, kanterna spelbara, zoom känns lagom.
 - TUNING.md 0.14‑rubrik: offset‑konvention (odd/even‑r), ev. omkalibrerade `mapSizing`/`seaShape`,
-  noteringar om rebaseline‑omfånget.
+  rebaseline‑omfång; UI/zoom är vy‑ändringar (inga tuning‑tal).
 
 ---
 
-## 8. Utanför scope
+## 10. Utanför scope
 
-Ny spelmekanik (kartan är enbart en projektions‑/bounds‑ändring), större/mindre karta som feature
-(bara ev. omkalibrering), 3D/isometrisk vy, zoom/pan, klimat/biomer. **Hamnar (0.13), sträckkostnad
-(0.12), resurser (0.11) är oberörda i sak** — de ärver bara den nya, rektangulära geometrin.
+Ny spelmekanik (kartan är enbart en projektions‑/bounds‑ändring + vy), större/mindre karta som
+feature (bara ev. omkalibrering), 3D/isometrisk vy, klimat/biomer, minikarta/översikt. Full
+ombyggnad av classic‑vyn (den demoteras, inte omdesignas). **Hamnar (0.13), sträckkostnad (0.12),
+resurser (0.11) är oberörda i sak** — de ärver bara den nya geometrin och vyn.
 
 ---
-*Skapad 2026‑07‑26. Föranleddes av observationen att den axiala romben lämnar tomma triangelhörn i
-canvasen. Kedja: 0.6 (Kartan, axial hex) → 0.12 (Sundet) → 0.13 (Hamnar) → denna (0.14, rektangulär
-projektion). Ingen ny mekanik; en koordinatmodell‑refaktor med medveten test‑rebaseline.*
+*Skapad 2026‑07‑26, utökad samma dag. Föranleddes av (1) att den axiala romben lämnar tomma
+triangelhörn i canvasen och (2) Samuels önskan att göra kartvyn till spelets centrum med zoom.
+Kedja: 0.6 (Kartan, axial hex) → 0.12 (Sundet) → 0.13 (Hamnar) → denna (0.14, kartvyn: rektangulär
+projektion + kart‑fokus + zoom). Del 1 = refaktor med test‑rebaseline; Del 2–3 = rent vy/UI.*

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createEngine } from "../engine";
-import { createMapConfig } from "../config";
+import { createDefaultConfig, createMapConfig } from "../config";
 import {
   findPath,
   resolveMap,
@@ -15,16 +15,17 @@ import {
 import type { GameMap, Tile, Terrain } from "../map";
 
 /**
- * 0.12 "Sundet" — distansberoende frakt (sträckkostnad) + SE-Asien-arketypen.
+ * 0.12 "Sundet" — distansberoende frakt (sträckkostnad) + arkipelag-karta.
  *
  * Hypoteserna görs mätbara:
  *  - H1 (avstånd kostar): en längre väg → högre fraktkostnad + restid → lägre netto.
  *  - vatten billigt PER STEG: en väg över vatten kostar mindre per steg än ren land.
- *  - H2 (sund kan kontrolleras): generatorn levererar ≥1 passage med hög omvägskvot;
- *    en omöjlig tröskel triggar regenerering (bästa försöket).
- *  - H3 (öar förtjänar sin plats): småöar klustrar i sundet, inte uniformt spridda;
- *    öar är grundningsbara.
- *  - kartform: kustandel + landmassefördelning i sina intervall över flera seeds.
+ *  - H2 (sund kan kontrolleras): generatorn levererar ≥1 kontrollerbart sund (hög
+ *    omvägskvot mellan de närmaste stora öarna); en omöjlig tröskel triggar regenerering.
+ *  - stor karta med MÅNGA STORA öar (arkipelag-omtaget efter speltest).
+ *  - NATURLIGA former: de stora öarna har oregelbundna (icke-cirkulära) kustlinjer.
+ *  - öar är grundningsbara (ett sjöhopp räcker).
+ *  - determinism (hård invariant §5): samma seed → identisk karta OCH identisk pathfinding.
  *
  * Alla nya tester kör i DISTANSLÄGE (createMapConfig(..., { distance:true })). Det gamla
  * platta läget (och GreedyBot-vakten 78691) är orört — gatan skyddar 0.4–0.11-siffrorna.
@@ -51,6 +52,23 @@ function makeMap(rows: string[]): GameMap {
   return { width, height, tiles };
 }
 
+// Balanserad sjö-karta memoiseras per seed: generering är dyr (regenereringsloop) och
+// delas av chokepoint-/form-testerna. Determinism gör caching säker (samma seed → samma).
+const _seaMapCache = new Map<number, GameMap>();
+function seaMapFor(seed: number): GameMap {
+  let map = _seaMapCache.get(seed);
+  if (!map) {
+    map = resolveMap(createMapConfig(seed, { dynamics: true, distance: true }))!;
+    _seaMapCache.set(seed, map);
+  }
+  return map;
+}
+
+/** Gemensamma seeds för kart-form-testerna. */
+const SHAPE_SEEDS = [1, 2, 3, 7, 42];
+/** seaShape-trösklarna är seed-oberoende → läs en gång. */
+const SEA_SHAPE = createMapConfig(1, { dynamics: true, distance: true }).seaShape!;
+
 describe("0.12 — test:distance-matters (avstånd kostar, H1)", () => {
   it("en längre väg ger högre fraktkostnad OCH restid än en kort", () => {
     // Identisk terräng (allt slätt) → bara avståndet skiljer de två "stadsparen".
@@ -63,6 +81,12 @@ describe("0.12 — test:distance-matters (avstånd kostar, H1)", () => {
     // för identiskt omland ger det avlägsna paret lägre nettomarginal (frakt dras).
     expect(far.cost).toBeGreaterThan(near.cost);
     expect(far.time).toBeGreaterThan(near.time);
+  });
+
+  it("findPath returnerar null för mål utanför kartan (defensiv gräns)", () => {
+    const map = makeMap(["####", "####"]);
+    expect(findPath(map, 0, 0, 99, 0, STEP_COST, STEP_TIME)).toBeNull();
+    expect(findPath(map, 0, 0, 0, -1, STEP_COST, STEP_TIME)).toBeNull();
   });
 });
 
@@ -138,13 +162,11 @@ describe("0.12 — test:water-is-cheaper (vatten billigt per steg)", () => {
 });
 
 describe("0.12 — test:chokepoint-exists (sund kan kontrolleras, H2)", () => {
-  const seeds = [1, 2, 3, 7, 42];
-
-  it("genererar ≥1 passage med hög omvägskvot över flera seeds", () => {
-    for (const seed of seeds) {
-      const cfg = createMapConfig(seed, { dynamics: true, distance: true });
-      const map = resolveMap(cfg)!;
-      expect(detourRatio(map), `seed ${seed}`).toBeGreaterThanOrEqual(cfg.seaShape!.minDetourRatio);
+  it("levererar ett kontrollerbart sund mellan närliggande stora öar över flera seeds", () => {
+    for (const seed of SHAPE_SEEDS) {
+      // detourRatio mäter det närmaste stora ö-parets sund (blockera trängsta punkt →
+      // om-väg / väg). Regenereringen väljer en karta där kvoten når tröskeln.
+      expect(detourRatio(seaMapFor(seed)), `seed ${seed}`).toBeGreaterThanOrEqual(SEA_SHAPE.minDetourRatio);
     }
   });
 
@@ -168,54 +190,39 @@ describe("0.12 — test:chokepoint-exists (sund kan kontrolleras, H2)", () => {
   });
 });
 
-describe("0.12 — test:many-large-islands (stor karta, många stora öar)", () => {
-  const seeds = [1, 2, 3, 7, 42];
-
-  it("levererar flera stora öar på en väsentligt större karta över flera seeds", () => {
-    for (const seed of seeds) {
-      const cfg = createMapConfig(seed, { dynamics: true, distance: true });
-      const map = resolveMap(cfg)!;
+describe("0.12 — kartform (stor arkipelag, många stora öar, naturliga former)", () => {
+  it("test:many-large-islands — flera stora öar på en väsentligt större karta", () => {
+    for (const seed of SHAPE_SEEDS) {
+      const map = seaMapFor(seed);
       // Väsentligt större karta än 0.11 (2400) — arkipelag med gott om rum.
       expect(map.width * map.height, `seed ${seed} area`).toBeGreaterThan(6000);
-      const large = landmassStats(map).filter((s) => s.size >= cfg.seaShape!.largeLandmassMinCells);
+      const large = landmassStats(map).filter((s) => s.size >= SEA_SHAPE.largeLandmassMinCells);
       // Flera STORA öar (inte en enda kontinent, inte bara strössel).
-      expect(large.length, `seed ${seed} large islands`).toBeGreaterThanOrEqual(cfg.seaShape!.minLargeLandmasses);
-      // Många landmassor totalt (arkipelag).
+      expect(large.length, `seed ${seed} large islands`).toBeGreaterThanOrEqual(SEA_SHAPE.minLargeLandmasses);
+      // Många landmassor totalt (arkipelag, inte en klump).
       expect(landmassComponents(map).length, `seed ${seed} masses`).toBeGreaterThanOrEqual(6);
     }
   });
-});
 
-describe("0.12 — test:natural-shapes (öar har naturliga, ej cirkulära former)", () => {
-  const seeds = [1, 2, 3, 7, 42];
-
-  it("de stora öarna har oregelbundna (icke-cirkulära) kustlinjer över flera seeds", () => {
-    for (const seed of seeds) {
-      const cfg = createMapConfig(seed, { dynamics: true, distance: true });
-      const map = resolveMap(cfg)!;
-      const large = landmassStats(map).filter((s) => s.size >= cfg.seaShape!.largeLandmassMinCells);
+  it("test:natural-shapes — de stora öarna har oregelbundna (icke-cirkulära) kustlinjer", () => {
+    for (const seed of SHAPE_SEEDS) {
+      const large = landmassStats(seaMapFor(seed)).filter((s) => s.size >= SEA_SHAPE.largeLandmassMinCells);
       expect(large.length, `seed ${seed}`).toBeGreaterThan(0);
       const meanRoughness = large.reduce((a, s) => a + s.roughness, 0) / large.length;
       // Roughness = omkrets/√yta. En perfekt cirkel ≈ 3.5; organiska öar klart högre.
       // Tröskeln (config) bevisar att formerna INTE är cirklar utan naturligt flikiga.
-      expect(meanRoughness, `seed ${seed} roughness`).toBeGreaterThanOrEqual(cfg.seaShape!.minLargeIslandRoughness);
+      expect(meanRoughness, `seed ${seed} roughness`).toBeGreaterThanOrEqual(SEA_SHAPE.minLargeIslandRoughness);
     }
   });
-});
 
-describe("0.12 — test:map-shape (kustandel + landmassefördelning)", () => {
-  const seeds = [1, 2, 3, 7, 42];
-
-  it("kustandel och antal stora öar ligger i sina intervall över flera seeds", () => {
-    for (const seed of seeds) {
-      const cfg = createMapConfig(seed, { dynamics: true, distance: true });
-      const map = resolveMap(cfg)!;
+  it("test:map-shape — kustandel i intervall + arkipelag (ingen övre klump-gräns)", () => {
+    for (const seed of SHAPE_SEEDS) {
+      const map = seaMapFor(seed);
       const cf = coastFraction(map);
-      expect(cf, `seed ${seed} coastFrac`).toBeGreaterThanOrEqual(cfg.seaShape!.coastFractionMin);
-      expect(cf, `seed ${seed} coastFrac`).toBeLessThanOrEqual(cfg.seaShape!.coastFractionMax);
-      const large = landmassComponents(map).filter((c) => c.length >= cfg.seaShape!.largeLandmassMinCells).length;
-      // Arkipelag: flera stora öar (undre gräns från config); ingen övre klump-gräns.
-      expect(large, `seed ${seed} large`).toBeGreaterThanOrEqual(cfg.seaShape!.minLargeLandmasses);
+      expect(cf, `seed ${seed} coastFrac`).toBeGreaterThanOrEqual(SEA_SHAPE.coastFractionMin);
+      expect(cf, `seed ${seed} coastFrac`).toBeLessThanOrEqual(SEA_SHAPE.coastFractionMax);
+      const large = landmassComponents(map).filter((c) => c.length >= SEA_SHAPE.largeLandmassMinCells).length;
+      expect(large, `seed ${seed} large`).toBeGreaterThanOrEqual(SEA_SHAPE.minLargeLandmasses);
     }
   });
 });
@@ -309,5 +316,65 @@ describe("0.12 — test:islands-are-foundable (öar är grundningsbara)", () => 
     // Ön ligger utom räckvidd från den enda egna staden → avvisas tyst.
     engine.applyAction({ type: "foundCity", ownerId: "t", x: islandHex!.x, y: islandHex!.y });
     expect(engine.getState().cities.length).toBe(1);
+  });
+});
+
+describe("0.12 — determinism (§5: samma seed → identisk karta + pathfinding)", () => {
+  /** Kompakt signatur över terräng + ö-flagga + resurs → jämförs bit-för-bit. */
+  function mapSignature(m: GameMap): string {
+    return m.tiles
+      .map((t) => (t.terrain === "water" ? "." : t.island ? "o" : "#") + (t.resource ?? "-")[0])
+      .join("");
+  }
+
+  it("samma seed ger bit-identisk karta", () => {
+    const a = resolveMap(createMapConfig(5, { dynamics: true, distance: true }))!;
+    const b = resolveMap(createMapConfig(5, { dynamics: true, distance: true }))!;
+    expect(a.width).toBe(b.width);
+    expect(a.height).toBe(b.height);
+    expect(mapSignature(a)).toBe(mapSignature(b));
+  });
+
+  it("pathfinding är identisk på samma karta (ingen RNG, index-tie-break)", () => {
+    const map = seaMapFor(7);
+    // Två landhexar långt isär (första och sista landhexen).
+    let first: number | null = null;
+    let last: number | null = null;
+    for (let i = 0; i < map.tiles.length; i++) {
+      if (map.tiles[i].terrain !== "water") {
+        if (first === null) first = i;
+        last = i;
+      }
+    }
+    const fx = first! % map.width;
+    const fy = Math.floor(first! / map.width);
+    const lx = last! % map.width;
+    const ly = Math.floor(last! / map.width);
+    const p1 = findPath(map, fx, fy, lx, ly, STEP_COST, STEP_TIME)!;
+    const p2 = findPath(map, fx, fy, lx, ly, STEP_COST, STEP_TIME)!;
+    expect(p1).not.toBeNull();
+    expect(p1.cost).toBe(p2.cost);
+    expect(p1.time).toBe(p2.time);
+    expect(p1.path).toEqual(p2.path);
+  });
+});
+
+describe("0.12 — gate (distansläget separat från classic/dynamics)", () => {
+  it("classic + kartläge UTAN distance = platt frakt (ingen distanceMode, ingen sjö-arketyp)", () => {
+    expect(createDefaultConfig().freight.distanceMode).toBeFalsy();
+    expect(createMapConfig(1).freight.distanceMode).toBeFalsy();
+    const dyn = createMapConfig(1, { dynamics: true });
+    expect(dyn.freight.distanceMode).toBeFalsy();
+    expect(dyn.map!.archetype).not.toBe("seAsia");
+    expect(dyn.seaShape).toBeUndefined();
+  });
+
+  it("distance-opt slår på sträckkostnad + arkipelag-arketyp + terräng-taxa", () => {
+    const cfg = createMapConfig(1, { dynamics: true, distance: true });
+    expect(cfg.freight.distanceMode).toBe(true);
+    expect(cfg.freight.terrainStepCost).toBeDefined();
+    expect(cfg.freight.terrainStepTime).toBeDefined();
+    expect(cfg.map!.archetype).toBe("seAsia");
+    expect(cfg.seaShape).toBeDefined();
   });
 });

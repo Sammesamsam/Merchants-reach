@@ -756,28 +756,44 @@ Vägar/tull/hamnar (§14) vilar på denna sträckkostnad.
 
 
 
-## 0.13 "Hamnar" — sjöhandel kräver hamn, hamnstorlek = kapacitet (PARAMETRAR TBD)
+## 0.13 "Hamnar" — sjöhandel kräver hamn, hamnstorlek = kapacitet (BYGGD, M1)
 
 > Spec: [`docs/prototyp-0.13-hamnar-claude-code.md`](docs/prototyp-0.13-hamnar-claude-code.md).
-> **Kräver 0.12 byggt först** (vilar på path-modellen). Sjöben i pathfindern grindas bakom
-> **hamn i båda ändar** (Modell A): fastland utan hamn → dyr landväg (aldrig blockerad), ö utan
-> hamn → isolerad. Hamnar = byggnad i storlekar `wharf → dock → port` (återanvänder 0.3-
-> investeringssystemet); hamntier kapar **sjö-throughput** (batch/samtidighet). Sjö bär större
-> last → billigare per vara (skild spak från 0.12:s per-steg-rabatt — håll den milt så det inte
-> dubbelräknas). Gatad bakom `dynamics`/`testMode`; GreedyBot-vakten (78691) hålls.
+> Bygger på 0.12:s path-modell. **Samuels beslut (2026-07-26): all sjö↔land-handel måste ske
+> GENOM en hamn** — realiserat som en övergångsregel i pathfindern (findPath med `portHexes`):
+> ett steg mellan VATTEN och LAND tillåts bara på en hex som bär en hamn (level≥1). Vatten↔
+> vatten (segla) + land↔land (gå) är fria. Följd: en ö måste ha egen hamn för att lägga ut, och
+> fastlandssidan (kust-submarknad / kusthub / relä-kustmarknad) måste ha en hamn för att ta emot;
+> en INLANDShub behöver ingen egen hamn (nås via land från kusthamnen — Dijkstra hittar reläet).
+> Fastland utan hamn men landförbundet → landväg (aldrig blockerad, §15); ö utan hamn → isolerad.
 >
-> **Parametrarna fylls efter första körningen** — tuna INTE i förväg. Att fylla vid bygget:
+> **Gate:** ny ortogonal opt `createMapConfig(seed, { ports:true })` → `freight.portsRequired`.
+> 0.12-tester (distance UTAN ports) = abstrakt sjö bevarad; classic/0.4–0.11 orörda; GreedyBot
+> **78691 orörd**. UI kör `{ dynamics:true, distance:true, ports:true }`.
 
 | Parameter | Värde | Roll |
 |---|---|---|
-| hamnkostnad (wharf/dock/port) | _TBD_ | byggkostnad per storlek (0.3-investeringsväg) |
-| hamn-byggtid | _TBD_ | tickar innan hamnen ger effekt |
-| kapacitetstak (wharf/dock/port) | _TBD_ | sjö-laststorlek/leverans (min över ändpunkterna) |
-| tier-gate | _TBD_ | `dock`/`port` kräver Town+; `wharf` fri |
-| sjö/land-batchkvot | _TBD_ | hur mycket mer en sjöleverans bär än en landleverans |
-| uppmätt marginalkvot sjö/land | _TBD_ | mät att sjö är billigare per vara UTAN att bli OP |
+| hamnkostnad (kaj/hamn/storhamn) | **3 000 / 8 000 / 20 000** | byggkostnad per storlek (0.3-investeringsväg, egen `PortState`) |
+| hamn-byggtid | **20 tickar** | tickar innan hamnen/uppgraderingen ger effekt |
+| kapacitetstak (kaj/hamn/storhamn) | **80 / 160 / 320** | sjö-laststorlek/leverans (min över ändpunkterna) |
+| tier-gate | **kaj: village · hamn/storhamn: Town+** | dock/port kräver Town+; wharf fri |
+| byggbarhet | **hasWaterAccess (kust ELLER flod)** | flodstad får bygga (framåtkompat), men river-hamn INERT tills navigerbara floder |
+| sjö/land-batchkvot | **kaj 2× · hamn 4× · storhamn 8×** | land = `routing.deliveryVolume` (40); sjö = capacityByLevel |
+| uppmätt marginalkvot sjö/land | _mäts vid speltest_ | 0.12:s per-steg-rabatt hålls mild → batchen (denna) är den stora spaken |
 
-**Öppna designfrågor (spec §8):** kapacitetsmappning (last/resa vs samtidighet — välj EN i M1),
-floder (jetty/ingen hamn vs hav kräver hamn), hamn-pacing (flera hamnar innan sundet lönar sig),
-tull (egen milstolpe — 0.13 sätter bara upp den).
+**Kapacitetsspaken (M1-val):** laststorlek/leverans (INTE samtidighet). `planDelivery` sätter
+volymtaket per riktning: sjöled (path.waterSteps>0) → `capacityByLevel[min(portLevel) − 1]`,
+annars 40. Path-cache + hamn-hex-cache invalideras när en hamn blir klar/uppgraderas (deterministiskt).
+
+**Namn:** `wharf/dock/port` (identifierare) → **kaj / hamn / storhamn** (UI).
+
+**Tester (`src/engine/__tests__/hamnar.test.ts`, 8):** sea-needs-ports, island-needs-ports (pure
+findPath + motorintegration ö-sub↔hub via routePath), land-fallback, sea-to-land-through-port
+(Samuels relä), port-tier-gate, sea-carries-more + port-capacity-throttles, gate-inert-utan-ports.
+Hela sviten grön (156, 26 filer), build grön.
+
+**Öppna designfrågor (spec §8, ej lösta i M1):** navigerbara floder i storlekar (Samuels
+framtidsriktning — flod-hamn är byggbar men inert tills floder blir farbart vatten), samtidighets-
+kapacitet som andra spak, hamn-pacing (tunas efter speltest), tull (egen milstolpe — 0.13 sätter
+bara upp den ägda, gatade infrastrukturen). **Kvar M1-verifiering:** Samuels speltest (DoD §9).
 

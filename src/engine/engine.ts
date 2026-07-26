@@ -10,6 +10,7 @@ import type {
   GoodMap,
   MarketState,
   RouteState,
+  PortState,
   SimConfig,
   SubmarketFlow,
   TraderConfig,
@@ -123,6 +124,11 @@ export class Engine {
   private readonly map: GameMap | null;
   /** Billigaste-väg-cache per (från,till)-par (0.12 "Sundet"). Statisk karta → cachas. */
   private readonly pathCache: Map<string, PathResult | null> = new Map();
+  /**
+   * Hamn-hex-cache (0.13): mängden hex-index som bär en färdig hamn (level≥1). Path-
+   * grinden läser den; invalideras (satt till null) när en hamn blir klar/uppgraderas.
+   */
+  private portHexCache: ReadonlySet<number> | null = null;
   /** Vem som grundat varje stad (0.4). city-id → ägar-id. Klassiska städer saknas här. */
   private readonly foundedBy: Map<string, string> = new Map();
   /** Varje ägares FÖRSTA grundade stad (0.5). ägar-id → city-id. Bär startskyddszonen. */
@@ -182,6 +188,7 @@ export class Engine {
       traders: config.traders.map(initTraderState),
       routes: [],
       buildings: [],
+      ports: [],
       submarketFlows: [],
     };
     this.nativeGoods = new Map(
@@ -289,6 +296,13 @@ export class Engine {
         pendingLevel: b.pendingLevel,
         buildTicksRemaining: b.buildTicksRemaining,
       })),
+      ports: this.state.ports.map((p) => ({
+        cityId: p.cityId,
+        ownerId: p.ownerId,
+        level: p.level,
+        pendingLevel: p.pendingLevel,
+        buildTicksRemaining: p.buildTicksRemaining,
+      })),
       submarketFlows: this.state.submarketFlows.map((f) => ({ ...f })),
     };
   }
@@ -335,6 +349,12 @@ export class Engine {
         return;
       case "investUpgrade":
         this.investUpgrade(action.cityId, action.good, action.ownerId);
+        return;
+      case "buildPort":
+        this.buildPort(action.cityId, action.ownerId);
+        return;
+      case "upgradePort":
+        this.upgradePort(action.cityId, action.ownerId);
         return;
       case "foundCity":
         this.foundCity(action.ownerId, action.x, action.y);
@@ -399,9 +419,75 @@ export class Engine {
   }
 
   /**
+   * 0.13 "Hamnar": grindas sjötraverseringen bakom hamnar? Kräver freight.portsRequired,
+   * config.ports OCH distansläget (utan path finns inget att grinda). Av → 0.12:s abstrakta
+   * sjö (och classic/0.4–0.11) orörda.
+   */
+  private get portsRequired(): boolean {
+    return !!this.config.freight.portsRequired && !!this.config.ports && this.distanceMode;
+  }
+
+  /** Hamnen i en stad (0.13), eller undefined. Publik för UI/telemetri. */
+  portOf(cityId: string): PortState | undefined {
+    return this.state.ports.find((p) => p.cityId === cityId);
+  }
+
+  /** Effektiv hamnstorlek i en stad (0 = ingen färdig hamn). */
+  private portLevelOf(cityId: string): number {
+    return this.portOf(cityId)?.level ?? 0;
+  }
+
+  /**
+   * Sjö-laststorlek per leverans som en stads FÄRDIGA hamn tillåter (0 = ingen hamn). Publik
+   * för UI ("kapacitet: N/leverans") och telemetri. En leds sjö-tak = min över ändpunkterna.
+   */
+  portCapacityOf(cityId: string): number {
+    const pc = this.config.ports;
+    const level = this.portLevelOf(cityId);
+    if (!pc || level < 1) return 0;
+    return pc.capacityByLevel[level - 1];
+  }
+
+  /**
+   * Mängden hex-index som bär en FÄRDIG hamn (level≥1). Grindar sjö↔land-övergångar i
+   * pathfindern (0.13). Cachas tills en hamn blir klar/uppgraderas (deterministiskt).
+   */
+  private portHexSet(): ReadonlySet<number> {
+    if (this.portHexCache) return this.portHexCache;
+    const set = new Set<number>();
+    if (this.map) {
+      for (const p of this.state.ports) {
+        if (p.level < 1) continue;
+        const c = this.city(p.cityId);
+        if (c?.pos) set.add(c.pos.y * this.map.width + c.pos.x);
+      }
+    }
+    this.portHexCache = set;
+    return set;
+  }
+
+  /**
+   * Sjö-kapacitet (laststorlek/leverans) för en led (0.13, §3): kapacitetstaket för den
+   * MINDRE hamnen över de två ändpunkterna (en storhamn hjälper inte om andra änden är en
+   * kaj). Saknar båda ändar hamn (relä-kant: last läggs ut/går i land vid mellanhamn) →
+   * fall tillbaka på landvolymen (ingen sjö-bonus). Land-leder använder aldrig denna.
+   */
+  private seaCapacity(srcId: string, dstId: string): number {
+    const pc = this.config.ports;
+    const landCap = this.config.routing.deliveryVolume;
+    if (!pc) return landCap;
+    const levels = [this.portLevelOf(srcId), this.portLevelOf(dstId)].filter((l) => l >= 1);
+    if (levels.length === 0) return landCap;
+    return pc.capacityByLevel[Math.min(...levels) - 1];
+  }
+
+  /**
    * Billigaste-väg-cache per (från,till)-par (0.12 §1). Kartan är statisk inom en match
    * → path beräknas EN gång per par (vid första behov) och cachas. Deterministisk, ingen
    * RNG. Riktningskänslig (startrutan betalas ej) → nyckel är ordnad. null = onåbart.
+   *
+   * 0.13: i portsRequired-läge grindas sjösteg av hamnar (portHexSet) → cachen invalideras
+   * när en hamn blir klar/uppgraderas (advancePorts).
    */
   private pathFor(fromId: string, toId: string): PathResult | null {
     if (!this.map) return null;
@@ -413,7 +499,8 @@ export class Engine {
     const fr = this.config.freight;
     let res: PathResult | null = null;
     if (a?.pos && b?.pos && fr.terrainStepCost && fr.terrainStepTime) {
-      res = findPath(this.map, a.pos.x, a.pos.y, b.pos.x, b.pos.y, fr.terrainStepCost, fr.terrainStepTime);
+      const portHexes = this.portsRequired ? this.portHexSet() : undefined;
+      res = findPath(this.map, a.pos.x, a.pos.y, b.pos.x, b.pos.y, fr.terrainStepCost, fr.terrainStepTime, portHexes);
     }
     this.pathCache.set(key, res);
     return res;
@@ -658,6 +745,56 @@ export class Engine {
   }
 
   /**
+   * Bygger en wharf (0.13): nivå 1-kostnaden dras direkt från ägaren. Krav: hamnar aktiva
+   * (portsRequired), staden finns och är EGEN, har vattenaccess (kust/flod), ingen hamn
+   * redan. Effekt (sjötraversering) efter byggtiden. Ogiltigt = ren no-op.
+   */
+  private buildPort(cityId: string, ownerId: string): void {
+    if (!this.portsRequired || !this.map) return;
+    const pc = this.config.ports!;
+    const city = this.city(cityId);
+    const owner = this.trader(ownerId);
+    if (!city || !owner) return;
+    if (this.foundedBy.get(cityId) !== ownerId) return; // bara egen stad
+    if (this.portOf(cityId)) return; // redan en hamn
+    if (!city.pos || !hasWaterAccess(this.map, city.pos.x, city.pos.y)) return; // kräver vattenaccess
+    const cost = pc.costs[0];
+    if (cost > owner.cash) return;
+    owner.cash -= cost;
+    this.state.ports.push({ cityId, ownerId, level: 0, pendingLevel: 1, buildTicksRemaining: pc.buildTime });
+  }
+
+  /**
+   * Uppgraderar en hamn ett steg (wharf→dock→port, max level 3). Krav: hamnen finns, är
+   * ägarens, inget bygge pågår, och stadens tier når tier-gaten för målstorleken (dock/
+   * port kräver Town+). Målnivåns kostnad dras direkt; effekt efter byggtiden.
+   */
+  private upgradePort(cityId: string, ownerId: string): void {
+    if (!this.portsRequired) return;
+    const pc = this.config.ports!;
+    const p = this.portOf(cityId);
+    if (!p || p.ownerId !== ownerId) return;
+    if (p.buildTicksRemaining > 0 || p.level >= 3) return;
+    // Tier-gate för målstorleken (index level = nästa storlek).
+    const needTier = pc.minTierByLevel[p.level];
+    const cityTier = this.tierByCity.get(cityId) ?? "village";
+    if (!this.tierAtLeast(cityTier, needTier)) return;
+    const owner = this.trader(ownerId);
+    if (!owner) return;
+    const cost = pc.costs[p.level]; // nästa storlek = index level
+    if (cost > owner.cash) return;
+    owner.cash -= cost;
+    p.pendingLevel = p.level + 1;
+    p.buildTicksRemaining = pc.buildTime;
+  }
+
+  /** Är tier `a` minst `b` (village < town < city)? Rund tier-jämförelse (0.13 gate). */
+  private tierAtLeast(a: CityTier, b: CityTier): boolean {
+    const order: Record<CityTier, number> = { village: 0, town: 1, city: 2 };
+    return order[a] >= order[b];
+  }
+
+  /**
    * Aktiverar en autonom rutt (M4.5): engångsavgift dras från ägarens kassa.
    * Ingen kredit — saknar ägaren råd blir ingen rutt. Dubbelaktivering ignoreras.
    */
@@ -864,7 +1001,6 @@ export class Engine {
     // Tvingad leverans (spelaringripande): kringgå marginaltröskeln och använd den
     // tvingade volymen som tak. Riktning/vara väljs fortfarande efter bästa netto.
     const forced = route.forcedUnits > 0;
-    const volumeCap = forced ? route.forcedUnits : deliveryVolume;
     const directions: ReadonlyArray<readonly [string, string]> = [
       [route.from, route.to],
       [route.to, route.from],
@@ -876,15 +1012,20 @@ export class Engine {
         // Per-enhets-fraktkostnad + restid för DENNA riktning.
         let unitFee: number;
         let travel: number;
+        // Volymtak: land = deliveryVolume; sjöled (0.13) = hamnkapacitet (min över ändar) →
+        // sjö bär större last per resa. Tvingad leverans sätter sitt eget tak. Per riktning.
+        let volumeCap = deliveryVolume;
         if (distance) {
           const path = this.pathFor(srcId, dstId);
           if (!path) continue; // onåbart (t.ex. ö utan sjöförbindelse) → hoppa riktningen
           unitFee = path.cost;
           travel = Math.max(1, Math.round(path.time));
+          if (this.portsRequired && path.waterSteps > 0) volumeCap = this.seaCapacity(srcId, dstId);
         } else {
           unitFee = waterUnitFee;
           travel = waterTravel;
         }
+        if (forced) volumeCap = route.forcedUnits;
         const source = this.city(srcId)!;
         const dest = this.city(dstId)!;
         const srcStock = source.inventory[g];
@@ -959,6 +1100,10 @@ export class Engine {
       const hubId = sub.marketId;
       const pool = this.market(hubId);
       if (!pool) continue;
+      // 0.13: i portsRequired-läge kräver by↔hub-flödet en giltig väg. En ö-submarknad utan
+      // hamn (eller vars hub saknar hamn i land) saknar path → isolerad (inget flöde, lokal
+      // brist, ingen tier-lyft) tills hamnar byggs. Realiserar den hårda ö-grinden (§11).
+      if (this.portsRequired && !this.pathFor(sub.id, hubId)) continue;
       const t = this.submarketFlowTime(sub, hubId);
       for (const g of GOODS) {
         // Redan ett flöde i transit för (submarknad, vara)? Hoppa (strypventil).
@@ -1165,6 +1310,7 @@ export class Engine {
     // 0.8: framflytta buffertflöden; vid ankomst bokförs handelssaldot (till hubpris).
     if (this.submarkets) this.advanceSubmarketFlows();
     this.advanceBuildings();
+    this.advancePorts();
     // 0.7: tvåmotorstillväxt + tier-lyft körs SIST, efter att tickens handel (dispatch
     // + framkomst) bokförts i handelssaldot. No-op utan dynamics.
     if (this.dynamics) this.updateGrowthAndTiers();
@@ -1331,6 +1477,27 @@ export class Engine {
       if (b.buildTicksRemaining <= 0) continue;
       b.buildTicksRemaining -= 1;
       if (b.buildTicksRemaining === 0) b.level = b.pendingLevel;
+    }
+  }
+
+  /**
+   * Framflyttar pågående hamnbyggen (0.13). När en hamn blir klar/uppgraderas ändras vilka
+   * hex som bär hamn → path-grinden ändras → invalidera path- OCH hamn-hex-cachen så nästa
+   * pathFor räknar om med den nya hamnbilden. Deterministiskt (ingen RNG).
+   */
+  private advancePorts(): void {
+    let changed = false;
+    for (const p of this.state.ports) {
+      if (p.buildTicksRemaining <= 0) continue;
+      p.buildTicksRemaining -= 1;
+      if (p.buildTicksRemaining === 0) {
+        p.level = p.pendingLevel;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.pathCache.clear();
+      this.portHexCache = null;
     }
   }
 

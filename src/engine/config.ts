@@ -182,7 +182,10 @@ export function createDefaultConfig(seed = 1): SimConfig {
  * och interdependens automatiskt, så vi slipper handkodade produktionsprofiler.
  * Grov balans: siffrorna testar STRUKTUR ("var?" avgör), inte finjustering.
  */
-export function createMapConfig(seed = 1, opts: { sizing?: boolean; dynamics?: boolean; distance?: boolean } = {}): SimConfig {
+export function createMapConfig(
+  seed = 1,
+  opts: { sizing?: boolean; dynamics?: boolean; distance?: boolean; ports?: boolean } = {},
+): SimConfig {
   const config = createDefaultConfig(seed);
   config.cities = []; // tom karta — allt grundas via foundCity
   // Hex-karta (0.6): parametrar i hex-termer. waterFraction större än 0.4 så
@@ -264,6 +267,25 @@ export function createMapConfig(seed = 1, opts: { sizing?: boolean; dynamics?: b
       minLargeLandmasses: 3,
       largeLandmassMinCells: 150,
       minLargeIslandRoughness: 8,
+    };
+  }
+  // 0.13 "Hamnar": grinda sjötraverseringen bakom hamnar. Gatad bakom opts.ports OCH
+  // distansläget (portsRequired är vilande utan distanceMode — det finns ingen path att
+  // grinda). Sjö↔land-övergång får bara ske i en hamn (Samuels beslut) → all havshandel
+  // lägger ut/går i land i en hamn; en inlandshub måste ha en kust-submarknad med hamn.
+  // Runda tal (tuna EJ i förväg; fylls i TUNING.md efter första körningen). Sjö-kapacitet
+  // väsentligt större än land (routing.deliveryVolume = 40) → "sjö bär mer per resa".
+  if (opts.ports) {
+    config.freight = { ...config.freight, portsRequired: true };
+    config.ports = {
+      // wharf → dock → port: brant kurva (en storhamn är ett rejält kapitalåtagande).
+      costs: [3000, 8000, 20000],
+      // Byggtid som produktionsbyggnader (0.3) — ett åtagande, ingen reflex.
+      buildTime: 20,
+      // Laststorlek/leverans: kaj 80 (2× land) → hamn 160 (4×) → storhamn 320 (8×).
+      capacityByLevel: [80, 160, 320],
+      // Tier-gate (§1): kaj i vilken kust-/östad som helst; dock/port kräver Town+.
+      minTierByLevel: ["village", "town", "town"],
     };
   }
   config.founding = {

@@ -162,6 +162,12 @@ export interface SimConfig {
    * = befolkningsoberoende produktion (classic/0.7/0.8 oförändrat).
    */
   labor?: LaborConfig;
+
+  /**
+   * Hamnar (0.13). Krävs när freight.portsRequired är på (annars ignorerad): byggkostnad,
+   * byggtid, kapacitetstak och tier-gate per hamnstorlek. Utelämnad = inga hamnar.
+   */
+  ports?: PortConfig;
 }
 
 /**
@@ -311,6 +317,16 @@ export interface FreightConfig {
   terrainStepCost?: Record<Terrain, number>;
   /** Per-steg-restid (tickar) för att TRÄDA IN i en hex av given terräng. Vatten snabbast. */
   terrainStepTime?: Record<Terrain, number>;
+  /**
+   * 0.13 "Hamnar": grinda sjötraverseringen bakom hamnar. När TRUE får pathfindern göra
+   * en övergång mellan VATTEN och LAND endast på en hex som bär en hamn (level≥1) — all
+   * havshandel måste alltså lägga ut / gå i land i en hamn (Samuels beslut). Vatten↔vatten
+   * (segla) och land↔land (gå) är fria. Utan hamn i båda ändar av en sjöled tvingas
+   * landväg (dyrare, aldrig blockerad); en ö utan hamn saknar giltig väg → isolerad.
+   * Gatad: bara createMapConfig(seed, { ports:true }) sätter den (kräver distanceMode +
+   * config.ports). Utelämnad = 0.12:s abstrakta sjötraversering (0.12-tester orörda).
+   */
+  portsRequired?: boolean;
 }
 
 /**
@@ -355,6 +371,24 @@ export interface InvestmentConfig {
   foreignFactor: number;
   /** Andel av byggnadens producerade värde som betalas som utdelning till ägaren. */
   dividendShare: number;
+}
+
+/**
+ * Hamnar (0.13 "Hamnar"). En hamn är ägd infrastruktur i tre storlekar — wharf (kaj) →
+ * dock (hamn) → port (storhamn), level 1→2→3 — som låser upp sjötraversering (återanvänder
+ * bygg-/ägarmönstret från 0.3, ingen ny ägarprimitiv). Storleken kapar sjö-throughput
+ * (laststorlek/leverans, min över ändpunkterna) — en liten kaj stryper även ett perfekt
+ * sund. Grov balans, runda tal (fylls i TUNING efter första körningen).
+ */
+export interface PortConfig {
+  /** Byggkostnad per storlek (index 0=wharf, 1=dock, 2=port). Uppgradering betalar målnivåns pris. */
+  costs: readonly [number, number, number];
+  /** Byggtid (tickar) innan en ny/uppgraderad hamnstorlek träder i kraft. */
+  buildTime: number;
+  /** Sjö-laststorlek per leverans som varje storlek tillåter (kapacitetstak). Land = routing.deliveryVolume. */
+  capacityByLevel: readonly [number, number, number];
+  /** Lägsta stadstier som krävs per storlek: wharf fri (village), dock/port kräver Town+. */
+  minTierByLevel: readonly [CityTier, CityTier, CityTier];
 }
 
 /**
@@ -548,6 +582,23 @@ export interface BuildingState {
   buildTicksRemaining: number;
 }
 
+/**
+ * En ägd hamn i en stad (0.13). En stad har högst en hamn; storleken växer via
+ * uppgradering (level 1=wharf, 2=dock, 3=port), som byggnader (0.3). En hamn ger
+ * effekt (låser upp sjötraversering) först när level≥1 (första bygget klart).
+ */
+export interface PortState {
+  cityId: string;
+  /** Handlare vars kassa byggkostnaden dras från (återanvänder ägandet, ingen ny primitiv). */
+  ownerId: string;
+  /** Effektiv storlek just nu (0 = första bygget ej klart → grindar inget ännu). */
+  level: number;
+  /** Storlek som byggs (== level när inget bygge pågår). */
+  pendingLevel: number;
+  /** Tickar kvar tills pendingLevel träder i kraft (0 = klar/idle). */
+  buildTicksRemaining: number;
+}
+
 /** Hela det observerbara simuleringstillståndet. */
 export interface GameState {
   tick: number;
@@ -559,6 +610,8 @@ export interface GameState {
   routes: RouteState[];
   /** Spelarägda produktionsbyggnader (0.3). Tom när inga byggen finansierats. */
   buildings: BuildingState[];
+  /** Spelarägda hamnar (0.13). Tom utan hamnar (eller när portsRequired är av). */
+  ports: PortState[];
   /** Pågående buffertflöden submarknad↔hub (0.8). Tom utan aktiva submarknader. */
   submarketFlows: SubmarketFlow[];
 }
@@ -592,6 +645,10 @@ export type Action =
   // dras direkt från ägaren; effekten träder i kraft efter byggtiden.
   | { type: "investBuild"; cityId: string; good: Good; ownerId: string }
   | { type: "investUpgrade"; cityId: string; good: Good; ownerId: string }
+  // Hamnbygge (0.13): finansiera en wharf / uppgradera en hamn ett steg. Kostnaden
+  // dras direkt; effekten (sjötraversering / högre kapacitet) träder i kraft efter byggtid.
+  | { type: "buildPort"; cityId: string; ownerId: string }
+  | { type: "upgradePort"; cityId: string; ownerId: string }
   // Stadsgrundande (0.4): grunda en ny stad på kartan på (x, y). Validerar
   // kostnad/räckvidd/ensamrätt/terräng; produktionsprofil fås ur omlandet.
   | { type: "foundCity"; ownerId: string; x: number; y: number }

@@ -238,6 +238,13 @@ export interface PathResult {
  * Kostnaden att TRÄDA IN i en hex ges av stepCost[terräng]; startrutan betalas inte.
  * Vatten billigast → "vatten är billigt" faller ut ur geografin, inte ur en flagga.
  *
+ * 0.13 "Hamnar": om `portHexes` ges grindas sjötraverseringen — ett steg mellan VATTEN
+ * och LAND tillåts bara när LAND-sidans hex bär en hamn (dess index finns i portHexes).
+ * All havshandel måste alltså lägga ut / gå i land i en hamn (Samuels beslut). Vatten↔
+ * vatten (segla) och land↔land (gå) är alltid fria. En tom mängd = inga hamnar → sjön
+ * helt oanvändbar (bara ren landväg återstår); en ö utan hamn blir onåbar (null).
+ * Utelämnad portHexes = 0.12:s abstrakta sjö (alla övergångar fria) — bit-identiskt.
+ *
  * Determinism (hård invariant): ingen RNG. Grannar besöks i fast HEX_DIRS-ordning och
  * kön bryter lika kostnad på HEX-INDEX (aldrig slump) → samma seed ger identisk väg.
  * Returnerar null om målet är onåbart (bör inte hända på en sammanhängande karta).
@@ -250,6 +257,7 @@ export function findPath(
   toY: number,
   stepCost: Record<Terrain, number>,
   stepTime: Record<Terrain, number>,
+  portHexes?: ReadonlySet<number>,
 ): PathResult | null {
   const { width, height } = map;
   if (!inBounds(map, fromX, fromY) || !inBounds(map, toX, toY)) return null;
@@ -317,6 +325,7 @@ export function findPath(
     if (cur === goal) break;
     const cq = cur % width;
     const cr = Math.floor(cur / width);
+    const curWater = map.tiles[cur].terrain === "water";
     for (const [dq, dr] of HEX_DIRS) {
       const nq = cq + dq;
       const nr = cr + dr;
@@ -324,6 +333,12 @@ export function findPath(
       const ni = idx(width, nq, nr);
       if (done[ni]) continue;
       const terrain = map.tiles[ni].terrain;
+      const nWater = terrain === "water";
+      // 0.13: sjö↔land-övergång bara vid en hamn. LAND-sidans hex måste bära en hamn.
+      if (portHexes && curWater !== nWater) {
+        const landHex = curWater ? ni : cur;
+        if (!portHexes.has(landHex)) continue;
+      }
       const nd = dist[cur] + stepCost[terrain];
       if (nd < dist[ni]) {
         dist[ni] = nd;

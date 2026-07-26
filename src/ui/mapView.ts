@@ -271,6 +271,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       ctx.font = `bold ${isHub ? HEX : HEX * 0.8}px sans-serif`;
       ctx.fillText(isHub ? "⚑" : "•", px, py + 1);
       drawTierLabel(c, px, py);
+      drawPortBadge(c.id, px, py);
     }
 
     // Paket i transit (ekonomin lever) — egna (guld) + rivalens (lila).
@@ -288,6 +289,16 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     ctx.strokeStyle = marketColor(hubId);
     ctx.lineWidth = 2.5;
     ctx.stroke();
+  }
+
+  /** Hamn-glyf (0.13): ⚓ nedanför staden, storleksgraderad (kaj → hamn → storhamn). */
+  function drawPortBadge(cityId: string, px: number, py: number): void {
+    const port = controller.playerPort(cityId);
+    if (!port || port.level < 1) return;
+    ctx.fillStyle = "#7fd0ff";
+    ctx.font = `${HEX * (0.6 + 0.18 * port.level)}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.fillText("⚓", px + HEX * 0.75, py + HEX * 0.75);
   }
 
   /** Prickad kopplingslinje sub → hub i marknadens färg (0.8). */
@@ -578,6 +589,43 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       ${renderMarketRole(city)}
       <p class="mv-hint">Investera där varan är knapp — utdelning på det marknaden faktiskt köper.</p>
       <div class="bp-rows">${rows}</div>
+      ${renderPortRow(city)}
+    </div>`;
+  }
+
+  /**
+   * Hamn-rad i stadspanelen (0.13): sjöhandel kräver hamn i båda ändar. Visar storlek +
+   * sjökapacitet, byggknapp/uppgradering med tydlig avvisningsorsak (tier/vattenaccess/råd).
+   */
+  function renderPortRow(city: CityState): string {
+    const pc = controller.config.ports;
+    if (!pc || !controller.cityHasWaterAccess(city.id)) return ""; // hamn bara relevant vid vatten
+    const port = controller.playerPort(city.id);
+    const level = port?.level ?? 0;
+    const building = port && port.buildTicksRemaining > 0;
+    const cost = controller.nextPortCost(city.id);
+    const nextSize = controller.nextPortSizeLabel(city.id);
+    const canPort = controller.canActPort(city.id);
+    const reason = controller.portBlockReason(city.id);
+    const capNow = controller.portCapacity(city.id);
+    let action: string;
+    if (building) {
+      const pct = Math.round((1 - port!.buildTicksRemaining / pc.buildTime) * 100);
+      action = `<div class="bp-progress"><div class="bp-fill" style="width:${pct}%"></div><span>${port!.buildTicksRemaining}d</span></div>`;
+    } else if (cost === undefined) {
+      action = `<span class="bp-max">Storhamn ⚓</span>`;
+    } else {
+      action = `<button class="btn ${canPort ? "btn-primary" : ""} bp-btn" ${canPort ? "" : "disabled"} data-port="1"${canPort ? "" : ` title="${reason}"`}>
+        ${level > 0 ? `→ ${nextSize}` : `Bygg ${nextSize}`} · ${cost}<br><small>${canPort ? `${pc.capacityByLevel[level]}/leverans ⚓` : reason}</small>
+      </button>`;
+    }
+    const status = level > 0 ? `${controller.portSizeLabel(level)} ⚓ · ${capNow}/leverans` : "ingen hamn";
+    return `<div class="bp-row">
+      <div class="bp-good"><span class="bp-icon">⚓</span>
+        <div><div class="bp-name">Hamn <span class="${level > 0 ? "bp-native" : "bp-foreign"}">${status}</span></div>
+        <span class="mv-price">sjöhandel kräver hamn i båda ändar</span></div>
+      </div>
+      <div class="bp-action">${action}</div>
     </div>`;
   }
 
@@ -923,6 +971,12 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     const build = el.closest<HTMLElement>("[data-build]");
     if (build && selectedCity && !(build as HTMLButtonElement).disabled) {
       controller.invest(selectedCity, build.dataset.build as Good);
+      render();
+      return;
+    }
+    const port = el.closest<HTMLElement>("[data-port]");
+    if (port && selectedCity && !(port as HTMLButtonElement).disabled) {
+      controller.buildOrUpgradePort(selectedCity);
       render();
       return;
     }

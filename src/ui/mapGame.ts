@@ -12,7 +12,7 @@ import { Engine } from "../engine/engine";
 import { createMapConfig } from "../engine/config";
 import { GOODS } from "../engine/types";
 import type { Good, GameState, RouteState, BuildingState, GoodMap, SubmarketFlow } from "../engine/types";
-import { profileFromHinterland, hexDistance, RESOURCE_YIELD } from "../engine/map";
+import { profileFromHinterland, hexDistance, hasWaterAccess, RESOURCE_YIELD } from "../engine/map";
 import type { GameMap } from "../engine/map";
 import { BuildingLedger } from "../telemetry/buildingLedger";
 import type { BuildingStat, LedgerEvent } from "../telemetry/buildingLedger";
@@ -51,7 +51,7 @@ const TREND_EPS = 0.01;
 export type Trend = "up" | "down" | "flat";
 
 export class MapController {
-  readonly config = createMapConfig(1, { dynamics: true, distance: true });
+  readonly config = createMapConfig(1, { dynamics: true, distance: true, ports: true });
   readonly map: GameMap;
   private engine: Engine;
   private history: { prices: Record<string, Record<Good, number>> }[] = [];
@@ -67,7 +67,7 @@ export class MapController {
   private _lastRivalEvent: string | null = null;
 
   constructor(seed = 1) {
-    this.config = createMapConfig(seed, { dynamics: true, distance: true });
+    this.config = createMapConfig(seed, { dynamics: true, distance: true, ports: true });
     this.config.traders = [
       { id: PLAYER_ID, startCash: MAP_START_CASH, startCity: "" },
       { id: RIVAL_ID, startCash: MAP_START_CASH, startCity: "" },
@@ -449,6 +449,88 @@ export class MapController {
     } else {
       this.engine.applyAction({ type: "investBuild", cityId, good, ownerId: PLAYER_ID });
       this.pushLog({ tick: this.state.tick, kind: "invest", text: `${goodLabel(good)} i ${this.cityName(cityId)}: bygge påbörjat  −${cost}` });
+    }
+  }
+
+  // ---- Hamnar (0.13) ------------------------------------------------------
+
+  /** Svenska storleksetiketter per hamnnivå: 1=Kaj, 2=Hamn, 3=Storhamn. */
+  private static readonly PORT_LABELS = ["Kaj", "Hamn", "Storhamn"] as const;
+
+  portSizeLabel(level: number): string {
+    return MapController.PORT_LABELS[Math.max(0, Math.min(2, level - 1))];
+  }
+
+  playerPort(cityId: string) {
+    return this.state.ports.find((p) => p.cityId === cityId && p.ownerId === PLAYER_ID);
+  }
+
+  /** Sjö-laststorlek/leverans stadens FÄRDIGA hamn tillåter (0 = ingen hamn). */
+  portCapacity(cityId: string): number {
+    return this.engine.portCapacityOf(cityId);
+  }
+
+  /** Kan staden alls bära en hamn (kust/flod)? */
+  cityHasWaterAccess(cityId: string): boolean {
+    const c = this.state.cities.find((x) => x.id === cityId);
+    return !!c?.pos && hasWaterAccess(this.map, c.pos.x, c.pos.y);
+  }
+
+  /** Kostnad för nästa hamnsteg (bygga kaj eller uppgradera), eller undefined om max. */
+  nextPortCost(cityId: string): number | undefined {
+    const pc = this.config.ports;
+    if (!pc) return undefined;
+    const p = this.playerPort(cityId);
+    if (!p) return pc.costs[0];
+    if (p.level >= 3) return undefined;
+    return pc.costs[p.level];
+  }
+
+  /** Etikett för nästa hamnstorlek, eller undefined om redan maximal. */
+  nextPortSizeLabel(cityId: string): string | undefined {
+    const p = this.playerPort(cityId);
+    const nextLevel = p ? p.level + 1 : 1;
+    if (nextLevel > 3) return undefined;
+    return this.portSizeLabel(nextLevel);
+  }
+
+  /** Går nästa hamnsteg att göra just nu? (portBlockReason ger skälet om inte.) */
+  canActPort(cityId: string): boolean {
+    return this.portBlockReason(cityId) === null;
+  }
+
+  /**
+   * Varför kan nästa hamnsteg INTE göras (för UI), eller null om det går. Kaj fri i
+   * kuststad; dock/storhamn kräver Town+ (tier-gate); kräver vattenaccess + råd + inget
+   * pågående bygge.
+   */
+  portBlockReason(cityId: string): string | null {
+    const pc = this.config.ports;
+    if (!pc) return "Hamnar ej aktiva";
+    if (!this.cityHasWaterAccess(cityId)) return "Ingen vattenaccess (kust/flod krävs)";
+    const p = this.playerPort(cityId);
+    if (p && p.buildTicksRemaining > 0) return "Bygge pågår";
+    const nextLevel = p ? p.level + 1 : 1;
+    if (nextLevel > 3) return "Redan storhamn";
+    const needTier = pc.minTierByLevel[nextLevel - 1];
+    const tier = this.state.cities.find((c) => c.id === cityId)?.tier ?? "village";
+    const order = { village: 0, town: 1, city: 2 } as const;
+    if (order[tier] < order[needTier]) return `${this.portSizeLabel(nextLevel)} kräver ${needTier === "town" ? "Town" : "City"}+`;
+    const cost = this.nextPortCost(cityId);
+    if (cost === undefined || this.cash() < cost) return `För dyrt (${cost} mynt)`;
+    return null;
+  }
+
+  buildOrUpgradePort(cityId: string): void {
+    if (!this.canActPort(cityId)) return;
+    const p = this.playerPort(cityId);
+    const cost = this.nextPortCost(cityId)!;
+    if (p) {
+      this.engine.applyAction({ type: "upgradePort", cityId, ownerId: PLAYER_ID });
+      this.pushLog({ tick: this.state.tick, kind: "invest", text: `Hamn i ${this.cityName(cityId)} → ${this.portSizeLabel(p.level + 1)}  −${cost}` });
+    } else {
+      this.engine.applyAction({ type: "buildPort", cityId, ownerId: PLAYER_ID });
+      this.pushLog({ tick: this.state.tick, kind: "invest", text: `Kaj i ${this.cityName(cityId)}: bygge påbörjat  −${cost}` });
     }
   }
 

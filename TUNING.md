@@ -797,3 +797,25 @@ framtidsriktning — flod-hamn är byggbar men inert tills floder blir farbart v
 kapacitet som andra spak, hamn-pacing (tunas efter speltest), tull (egen milstolpe — 0.13 sätter
 bara upp den ägda, gatade infrastrukturen). **Kvar M1-verifiering:** Samuels speltest (DoD §9).
 
+## 0.14 "Rektangeln" — kartan fyller rutan (axial-romb → offset-rektangel) (SPEC, ingen kod)
+
+> Spec: [`docs/prototyp-0.14-rektangeln-claude-code.md`](docs/prototyp-0.14-rektangeln-claude-code.md).
+> Den axiala projektionen (`px = √3·size·(q + r/2)`) skjuvar varje rad en halv hex → kartan renderas
+> som en **romb** och lämnar tomma triangelhörn i canvasen (inget är obyggt — alla `width×height`
+> hexar finns; de ligger bara utanför rombens fotavtryck). 0.14 byter koordinatkonvention till
+> **odd-r offset** så fotavtrycket blir en **rektangel**. Ren refaktor, ingen ny mekanik.
+>
+> **Kostnad:** `neighbors`/`hexDistance`/projektion byter till offset → varje genererad karta ändras
+> → **alla kart-tester rebaselinas** (nya väntevärden, ej försvagade). Classic + GreedyBot 78691 orörda.
+
+| Parameter | Värde | Roll |
+|---|---|---|
+| offset-paritet (odd/even-r) | _TBD (välj vid bygget)_ | vilken rad förskjuts en halv hex |
+| mapSizing (baseArea/perPlayerArea) | _ev. omkalibrering_ | rektangeln exponerar gamla hörn som spelbara |
+| seaShape-trösklar (detour/kust/landmassor) | _ev. omkalibrering_ | mät mot ny form EFTER rebaseline, ej före |
+
+**Nya tester (spec §4):** map-fills-rectangle, offset-neighbors (kub-bijektion), distance-preserved,
+click-round-trip. **Rebaseline:** kartan/mapgen/resources/geography/coastLocations/contested/sundet +
+karta-dynamik (tiers/submarket/pacing/migration). **Ej löst i spec:** paritet, kartstorlek-omkalibrering.
+
+

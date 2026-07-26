@@ -149,57 +149,97 @@ function pickResource(options: ResourceOption[], rng: Rng): ResourceOption | nul
   return options[options.length - 1];
 }
 
-/** De sex axial-grannriktningarna för en hex (q, r). */
-const HEX_DIRS: ReadonlyArray<readonly [number, number]> = [
-  [1, 0],
-  [1, -1],
-  [0, -1],
-  [-1, 0],
-  [-1, 1],
-  [0, 1],
+/**
+ * Kartans koordinatkonvention (0.14 "Kartvyn"): ODD-R OFFSET (pointy-top). (col, row)
+ * lagras fortfarande radvis (idx = row·width + col) men tolkas nu som OFFSET-koordinater
+ * i st.f. axiala (q, r) → fotavtrycket blir en RektANGEL (fyller canvasen), inte en romb.
+ * Hexmatematiken (grannar, avstånd) sker i KUB-rymden via offset↔kub-konvertering; bara
+ * *vilka* (col, row) som är giltiga och *hur* de projiceras till pixlar ändras. Cellantalet
+ * (width × height), radie-semantiken och all logik ovanpå är oförändrade.
+ */
+
+/**
+ * Offset-grannriktningar (dcol, drow) per radparitet (odd-r, pointy-top). Index 0 = jämn
+ * rad, 1 = udda rad. Härledda ur de sex kub-grannriktningarna; hålls som tabell för snabb
+ * iteration i generering/pathfinding. Fast ordning → deterministisk (ingen RNG i valet).
+ */
+const OFFSET_DIRS: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
+  // jämna rader
+  [
+    [1, 0],
+    [0, -1],
+    [-1, -1],
+    [-1, 0],
+    [-1, 1],
+    [0, 1],
+  ],
+  // udda rader
+  [
+    [1, 0],
+    [1, -1],
+    [0, -1],
+    [-1, 0],
+    [0, 1],
+    [1, 1],
+  ],
 ];
 
-function idx(width: number, q: number, r: number): number {
-  return r * width + q;
+function idx(width: number, col: number, row: number): number {
+  return row * width + col;
 }
 
-function inBounds(map: { width: number; height: number }, q: number, r: number): boolean {
-  return q >= 0 && r >= 0 && q < map.width && r < map.height;
+function inBounds(map: { width: number; height: number }, col: number, row: number): boolean {
+  return col >= 0 && row >= 0 && col < map.width && row < map.height;
 }
 
-/** Axial-grannar (q, r) inom kartan. */
-export function neighbors(map: { width: number; height: number }, q: number, r: number): [number, number][] {
+/** Offset (odd-r) → kub-koordinater. */
+export function offsetToCube(col: number, row: number): { x: number; y: number; z: number } {
+  const x = col - (row - (row & 1)) / 2;
+  const z = row;
+  return { x, y: -x - z, z };
+}
+
+/** Kub → offset (odd-r). Invers till offsetToCube för heltalskoordinater. */
+export function cubeToOffset(x: number, z: number): { col: number; row: number } {
+  return { col: x + (z - (z & 1)) / 2, row: z };
+}
+
+/** Offset-grannar (col, row) inom kartan — paritetskorrekta rektangel-grannar. */
+export function neighbors(map: { width: number; height: number }, col: number, row: number): [number, number][] {
   const out: [number, number][] = [];
-  for (const [dq, dr] of HEX_DIRS) {
-    const nq = q + dq;
-    const nr = r + dr;
-    if (inBounds(map, nq, nr)) out.push([nq, nr]);
+  for (const [dc, dr] of OFFSET_DIRS[row & 1]) {
+    const nc = col + dc;
+    const nr = row + dr;
+    if (inBounds(map, nc, nr)) out.push([nc, nr]);
   }
   return out;
 }
 
 /**
- * Hex-avstånd i axial-koordinater (designdoc §12 punkt 1):
- *   (|dq| + |dq+dr| + |dr|) / 2
- * Ersätter det euklidiska tileDistance från 0.4. Alla radier (räckvidd, ensamrätt,
- * skörderadie, startskydd) uttrycks nu i hexringar.
+ * Hex-avstånd i offset-koordinater via kub (0.14): (|dx| + |dy| + |dz|) / 2. Semantiskt
+ * identisk hexring-känsla som den tidigare axiala formeln → alla radier (räckvidd,
+ * ensamrätt, skörderadie, startskydd) uttrycks fortfarande i hexringar, oförändrat.
  */
-export function hexDistance(q1: number, r1: number, q2: number, r2: number): number {
-  const dq = q1 - q2;
-  const dr = r1 - r2;
-  return (Math.abs(dq) + Math.abs(dq + dr) + Math.abs(dr)) / 2;
+export function hexDistance(colA: number, rowA: number, colB: number, rowB: number): number {
+  const a = offsetToCube(colA, rowA);
+  const b = offsetToCube(colB, rowB);
+  return (Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.z - b.z)) / 2;
 }
 
 // ---- Pixelgeometri (för UI:t; ren matematik, inget DOM) --------------------
 
-/** Axial (q, r) → pixelcentrum för en pointy-top-hex med "radie" size. */
+/**
+ * Linjär hex-basis-projektion (pointy-top): displacement √3·size·(q + r/2), 1,5·size·r.
+ * Används som byggsten för offset-projektionen samt för RIKTNINGSVEKTORER (hex-ringar) —
+ * inte längre för cellcentrum (kartan projiceras via offsetToPixel så den fyller rutan).
+ */
 export function axialToPixel(q: number, r: number, size: number): { px: number; py: number } {
   const px = size * Math.sqrt(3) * (q + r / 2);
   const py = size * 1.5 * r;
   return { px, py };
 }
 
-/** Pixel → närmaste axial-hex (cube-avrundning). Invers till axialToPixel. */
+/** Pixel → närmaste hex i hex-basen (kub-avrundning, returnerar kub x=q, z=r). Byggsten. */
 export function pixelToAxial(px: number, py: number, size: number): { q: number; r: number } {
   const qf = ((Math.sqrt(3) / 3) * px - (1 / 3) * py) / size;
   const rf = ((2 / 3) * py) / size;
@@ -217,6 +257,23 @@ export function pixelToAxial(px: number, py: number, size: number): { q: number;
   else if (dy > dz) ry = -rx - rz;
   else rz = -rx - ry;
   return { q: rx, r: rz };
+}
+
+/**
+ * Offset (odd-r) cellcentrum → pixel (0.14 "Kartvyn"). KARTANS PUBLIKA PROJEKTION.
+ * Udda rader skjuts en HALV hex åt höger (zigzag) i st.f. axialens KUMULATIVA r/2-skift
+ * → rektangulärt fotavtryck, inga tomma triangelhörn i canvasen.
+ */
+export function offsetToPixel(col: number, row: number, size: number): { px: number; py: number } {
+  const px = size * Math.sqrt(3) * (col + 0.5 * (row & 1));
+  const py = size * 1.5 * row;
+  return { px, py };
+}
+
+/** Pixel → närmaste offset-hex (odd-r) via kub-avrundning. Invers till offsetToPixel. */
+export function pixelToOffset(px: number, py: number, size: number): { col: number; row: number } {
+  const { q, r } = pixelToAxial(px, py, size);
+  return cubeToOffset(q, r);
 }
 
 // ---- Sträckkostnad / pathfinding (0.12 "Sundet", §1) -----------------------
@@ -245,7 +302,7 @@ export interface PathResult {
  * helt oanvändbar (bara ren landväg återstår); en ö utan hamn blir onåbar (null).
  * Utelämnad portHexes = 0.12:s abstrakta sjö (alla övergångar fria) — bit-identiskt.
  *
- * Determinism (hård invariant): ingen RNG. Grannar besöks i fast HEX_DIRS-ordning och
+ * Determinism (hård invariant): ingen RNG. Grannar besöks i fast OFFSET_DIRS-ordning och
  * kön bryter lika kostnad på HEX-INDEX (aldrig slump) → samma seed ger identisk väg.
  * Returnerar null om målet är onåbart (bör inte hända på en sammanhängande karta).
  */
@@ -326,7 +383,7 @@ export function findPath(
     const cq = cur % width;
     const cr = Math.floor(cur / width);
     const curWater = map.tiles[cur].terrain === "water";
-    for (const [dq, dr] of HEX_DIRS) {
+    for (const [dq, dr] of OFFSET_DIRS[cr & 1]) {
       const nq = cq + dq;
       const nr = cr + dr;
       if (!inBounds(map, nq, nr)) continue;
@@ -405,7 +462,7 @@ function growBlob(
     attempts++;
     const fi = Math.floor(rng.next() * frontier.length);
     const [cq, cr] = frontier[fi];
-    const [dq, dr] = HEX_DIRS[Math.floor(rng.next() * 6)];
+    const [dq, dr] = OFFSET_DIRS[cr & 1][Math.floor(rng.next() * 6)];
     const nq = cq + dq;
     const nr = cr + dr;
     if (!inBounds(map, nq, nr)) continue;

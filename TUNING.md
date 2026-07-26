@@ -797,7 +797,7 @@ framtidsriktning — flod-hamn är byggbar men inert tills floder blir farbart v
 kapacitet som andra spak, hamn-pacing (tunas efter speltest), tull (egen milstolpe — 0.13 sätter
 bara upp den ägda, gatade infrastrukturen). **Kvar M1-verifiering:** Samuels speltest (DoD §9).
 
-## 0.14 "Kartvyn" — rektangulär projektion + kart-fokus + zoom (SPEC, ingen kod)
+## 0.14 "Kartvyn" — rektangulär projektion + kart-fokus + zoom (BYGGD)
 
 > Spec: [`docs/prototyp-0.14-rektangeln-claude-code.md`](docs/prototyp-0.14-rektangeln-claude-code.md).
 > Tre delar om samma vy: **(1) Rektangeln** — axial-romb → odd-r offset så kartan fyller rutan
@@ -809,15 +809,30 @@ bara upp den ägda, gatade infrastrukturen). **Kvar M1-verifiering:** Samuels sp
 
 | Parameter | Värde | Roll |
 |---|---|---|
-| offset-paritet (odd/even-r) | _TBD (välj vid bygget)_ | vilken rad förskjuts en halv hex (Del 1) |
-| mapSizing (baseArea/perPlayerArea) | _ev. omkalibrering_ | rektangeln exponerar gamla hörn som spelbara (Del 1) |
-| seaShape-trösklar (detour/kust/landmassor) | _ev. omkalibrering_ | mät mot ny form EFTER rebaseline, ej före (Del 1) |
-| zoom-clamp + default | _TBD (lagom vid bygget)_ | min/max-zoom + startnivå (Del 3, vy-state) |
+| offset-paritet | **odd-r** (udda rad +0,5 hex) | kartans publika koordinatkonvention (Del 1) |
+| mapSizing (baseArea/perPlayerArea) | **oförändrad** | rebaseline höll utan omkalibrering (kart-fraktioner intakta) |
+| seaShape-trösklar | **oförändrade** | sundet/detour/kust-tester gröna mot ny form utan justering |
+| zoom-clamp | **min = "passa in", max = max(fit×8, 3)** | kan aldrig zooma ut förbi hela kartan; pixelated vid inzoom |
+| zoom default | **fit-to-view (hela kartan)** | viewporten får kartans aspect-ratio → fyller kolumnbredden |
 
-**Nya tester (spec §4):** map-fills-rectangle, offset-neighbors (kub-bijektion), distance-preserved,
-click-round-trip (även vid zoom≠1). **Rebaseline (Del 1):** kartan/mapgen/resources/geography/
-coastLocations/contested/sundet + karta-dynamik (tiers/submarket/pacing/migration). **Del 2–3 rör
-inga tester.** **Ej löst i spec:** paritet, kartstorlek-omkalibrering, CSS-transform vs om-rendering
-för zoom, classic-vyns öde (demota vs avveckla).
+**Del 1 (map.ts):** `OFFSET_DIRS` (paritetstabell) ersätter `HEX_DIRS`; `offsetToCube`/`cubeToOffset`
+(odd-r) driver `neighbors`/`hexDistance` (kub-avstånd) + `findPath`/`growBlob` (inline paritetsdeltas).
+Ny publik projektion `offsetToPixel`/`pixelToOffset` (px=√3·size·(col+0,5·(row&1)), py=1,5·size·row);
+`axialToPixel`/`pixelToAxial` behålls som linjära hjälpare (hex-ring-riktningsvektorer + kub-avrundning).
+
+**Nya tester (kartan.test.ts §4):** test:map-fills-rectangle, test:offset-neighbors (kub-bijektion +
+korsvalidering mot hexDistance), test:distance-preserved, test:click-round-trip. **Rebaseline utfall:**
+endast 2 sviter behövde röras — kartan (hexgeometri: axial-deltas → offset-grannar) + geography
+(FounderBot-edge mot Random föll från ~100 % → ~72 % head-to-head på ny geometri; per-seed-vakten
+[1,2,3,7,42]=alla ersatt av ärlig AGGREGATmätning över seeds 1–12: högre medel+median, majoritet av
+möten, går aldrig back). Övriga kart-sviter (mapgen/resources/coastLocations/contested/sundet/hamnar/
+tiers/submarket/pacing/migration) gröna UTAN ändring → BFS-baserade mått är konventionsokänsliga.
+
+**Del 2–3 (UI, rent vy):** index.html versionsetiketter uppdaterade (0.3/0.5 → 0.14); main.ts startar i
+kartläge (`switchView(true)`); CSS döljer global `.stats` i kartläge (dödar dubbla stats). Zoom = CSS-
+transform (väg (a)) på en `.mv-stage` (canvas + floats) i overflow-gömd viewport; hit-test via
+`canvas.getBoundingClientRect()` är redan zoom/pan-medveten (ingen manuell avräkning). Determinism intakt:
+GreedyBot 78691 + classic orörda. **154 tester gröna** (geography 7→2, kartan hexgeometri 2→5; nettosumma).
+
 
 

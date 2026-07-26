@@ -12,7 +12,8 @@ import type { SitePreview } from "./mapGame";
 import { GOODS } from "../engine/types";
 import type { Good } from "../engine/types";
 import type { CityState, CityTier } from "../engine/types";
-import type { Terrain, Resource } from "../engine/map";import { axialToPixel, pixelToAxial } from "../engine/map";
+import type { Terrain, Resource } from "../engine/map";
+import { axialToPixel, offsetToPixel, pixelToOffset } from "../engine/map";
 import { goodLabel, goodIcon, money } from "./game";
 import type { LedgerEvent } from "../telemetry/buildingLedger";
 
@@ -104,9 +105,16 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       </div>
     </div>
     <div class="mv-body">
-      <div class="mv-canvas-wrap">
-        <canvas id="mv-canvas" width="${canvasDims(controller).w}" height="${canvasDims(controller).h}"></canvas>
-        <div class="mv-floats" id="mv-floats"></div>
+      <div class="mv-canvas-wrap" id="mv-canvas-wrap">
+        <div class="mv-stage" id="mv-stage">
+          <canvas id="mv-canvas" width="${canvasDims(controller).w}" height="${canvasDims(controller).h}"></canvas>
+          <div class="mv-floats" id="mv-floats"></div>
+        </div>
+        <div class="mv-zoom" id="mv-zoom">
+          <button class="btn" id="mv-zoom-in" title="Zooma in">＋</button>
+          <button class="btn" id="mv-zoom-out" title="Zooma ut">－</button>
+          <button class="btn" id="mv-zoom-fit" title="Passa in hela kartan">⤢</button>
+        </div>
         <div class="mv-rival-event" id="mv-rival-event"></div>
         <div class="mv-legend">
           🌾 spannmål (slätt) · 🪵 timmer (skog) · ⛏ malm→verktyg (berg) · blå hex = hav ·
@@ -139,10 +147,74 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     return root.querySelector<HTMLElement>(`#${id}`)!;
   }
 
+  // ---- Zoom & panorering (0.14, rent vy-state) ----------------------------
+  // CSS-transform (väg (a) i spec §7): stagen (canvas + floats) skalas/translateras i en
+  // overflow-gömd viewport. Klick/hover hit-testar via canvas.getBoundingClientRect() som
+  // redan speglar transformen → ingen manuell zoom/pan-avräkning behövs (se tileFromEvent).
+  const wrap = $("mv-canvas-wrap");
+  const stage = $("mv-stage");
+  let zoom = 1;
+  let panX = 0;
+  let panY = 0;
+  let dragging = false;
+  let dragMoved = false;
+  let suppressClick = false;
+
+  function viewportSize(): { w: number; h: number } {
+    const r = wrap.getBoundingClientRect();
+    return { w: r.width, h: r.height };
+  }
+  /** Skala som får HELA kartan att rymmas i viewporten (minsta tillåtna zoom = "passa in"). */
+  function fitScale(): number {
+    const vp = viewportSize();
+    if (vp.w === 0 || vp.h === 0 || canvas.width === 0) return 1;
+    return Math.min(vp.w / canvas.width, vp.h / canvas.height);
+  }
+  function applyTransform(): void {
+    stage.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+  }
+  /** Håll kartan inom viewporten: centrera om den är mindre, annars klampa kanterna. */
+  function clampPan(): void {
+    const vp = viewportSize();
+    const sw = canvas.width * zoom;
+    const sh = canvas.height * zoom;
+    panX = sw <= vp.w ? (vp.w - sw) / 2 : Math.min(0, Math.max(vp.w - sw, panX));
+    panY = sh <= vp.h ? (vp.h - sh) / 2 : Math.min(0, Math.max(vp.h - sh, panY));
+  }
+  function fitToView(): void {
+    zoom = fitScale();
+    panX = 0;
+    panY = 0;
+    clampPan();
+    applyTransform();
+  }
+  /** Zooma mot en viewport-punkt (cx, cy) och håll den punkten stationär (mus-/knapp-zoom). */
+  function zoomTo(next: number, cx: number, cy: number): void {
+    const min = fitScale();
+    const max = Math.max(min * 8, 3);
+    const z = Math.max(min, Math.min(max, next));
+    const sx = (cx - panX) / zoom;
+    const sy = (cy - panY) / zoom;
+    zoom = z;
+    panX = cx - sx * zoom;
+    panY = cy - sy * zoom;
+    clampPan();
+    applyTransform();
+  }
+  function zoomAtCenter(factor: number): void {
+    const vp = viewportSize();
+    zoomTo(zoom * factor, vp.w / 2, vp.h / 2);
+  }
+  /** Ge viewporten kartans proportioner → kartan fyller kolumnbredden utan tomma band. */
+  function syncViewportAspect(): void {
+    wrap.style.aspectRatio = `${canvas.width} / ${canvas.height}`;
+  }
+  syncViewportAspect();
+
   // ---- Rendering av kartan ------------------------------------------------
-  // Pixelcentrum för en hex (axial q=x, r=y) med marginal-offset.
+  // Pixelcentrum för en hex (offset col=x, row=y) med marginal-offset (0.14: fyller rutan).
   function hexCenter(pos: { x: number; y: number }): { px: number; py: number } {
-    const { px, py } = axialToPixel(pos.x, pos.y, HEX);
+    const { px, py } = offsetToPixel(pos.x, pos.y, HEX);
     return { px: px + MARGIN, py: py + MARGIN };
   }
   // Bakåtkompatibelt alias: städer/paket ritas på hexcentrum.
@@ -509,9 +581,10 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
 
   // Canvasmått: baserat på hexcentrum för nedersta/högsta cellen + marginal.
   function canvasDims(c: MapController): { w: number; h: number } {
-    const far = axialToPixel(c.map.width - 1, c.map.height - 1, HEX);
-    // Bredaste raden är den nedersta (störst r-skift); lägg på en hexbredd + marginal.
-    const w = far.px + HEX * SQRT3 + MARGIN * 2;
+    // Offset-rektangel (0.14): bredaste raden = udda rad (+0,5 hex-skift), ej kumulativt.
+    const maxCenterPx = SQRT3 * HEX * (c.map.width - 1 + 0.5);
+    const far = offsetToPixel(0, c.map.height - 1, HEX);
+    const w = maxCenterPx + HEX * SQRT3 + MARGIN * 2;
     const h = far.py + HEX * 2 + MARGIN * 2;
     return { w: Math.ceil(w), h: Math.ceil(h) };
   }
@@ -920,12 +993,13 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     // Skala klientkoordinat → canvas-pixel (canvas kan vara CSS-skalad), dra av marginal.
     const cx = ((ev.clientX - rect.left) / rect.width) * canvas.width - MARGIN;
     const cy = ((ev.clientY - rect.top) / rect.height) * canvas.height - MARGIN;
-    const { q, r } = pixelToAxial(cx, cy, HEX);
-    if (q < 0 || r < 0 || q >= controller.map.width || r >= controller.map.height) return null;
-    return { x: q, y: r };
+    const { col, row } = pixelToOffset(cx, cy, HEX);
+    if (col < 0 || row < 0 || col >= controller.map.width || row >= controller.map.height) return null;
+    return { x: col, y: row };
   }
 
   canvas.addEventListener("mousemove", (ev) => {
+    if (dragging) return;
     const t = tileFromEvent(ev);
     if (t && (!hover || hover.x !== t.x || hover.y !== t.y)) {
       hover = t;
@@ -938,6 +1012,10 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     drawMap();
   });
   canvas.addEventListener("click", (ev) => {
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
     const t = tileFromEvent(ev);
     if (!t) return;
     if (foundMode) {
@@ -1042,6 +1120,8 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     canvas.height = canvasDims(controller).h;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
+    syncViewportAspect();
+    fitToView(); // ny karta → passa in hela på nytt
     selectedCity = null;
     hover = null;
     foundMode = true;
@@ -1055,12 +1135,73 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     render();
   });
 
+  // ---- Zoom/pan-kontroller (0.14) ----------------------------------------
+  $("mv-zoom-in").addEventListener("click", () => zoomAtCenter(1.25));
+  $("mv-zoom-out").addEventListener("click", () => zoomAtCenter(1 / 1.25));
+  $("mv-zoom-fit").addEventListener("click", () => fitToView());
+  wrap.addEventListener(
+    "wheel",
+    (ev) => {
+      ev.preventDefault();
+      const rect = wrap.getBoundingClientRect();
+      const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
+      zoomTo(zoom * factor, ev.clientX - rect.left, ev.clientY - rect.top);
+    },
+    { passive: false },
+  );
+  let panStartX = 0;
+  let panStartY = 0;
+  let dragOriginX = 0;
+  let dragOriginY = 0;
+  wrap.addEventListener("mousedown", (ev) => {
+    if (ev.button !== 0) return;
+    dragging = true;
+    dragMoved = false;
+    dragOriginX = ev.clientX;
+    dragOriginY = ev.clientY;
+    panStartX = panX;
+    panStartY = panY;
+  });
+  const onWinMove = (ev: MouseEvent): void => {
+    if (!dragging) return;
+    const dx = ev.clientX - dragOriginX;
+    const dy = ev.clientY - dragOriginY;
+    if (!dragMoved && Math.hypot(dx, dy) > 4) {
+      dragMoved = true;
+      wrap.classList.add("panning");
+    }
+    if (dragMoved) {
+      panX = panStartX + dx;
+      panY = panStartY + dy;
+      clampPan();
+      applyTransform();
+    }
+  };
+  const onWinUp = (): void => {
+    if (dragging && dragMoved) suppressClick = true; // svälj klicket som avslutar en panorering
+    dragging = false;
+    wrap.classList.remove("panning");
+  };
+  const onResize = (): void => {
+    if (zoom < fitScale()) zoom = fitScale();
+    clampPan();
+    applyTransform();
+  };
+  window.addEventListener("mousemove", onWinMove);
+  window.addEventListener("mouseup", onWinUp);
+  window.addEventListener("resize", onResize);
+
   render();
+  // Passa in hela kartan när layouten satt sig (viewporten har mått först efter montering).
+  requestAnimationFrame(() => fitToView());
 
   // Cleanup-hook (om vyn byts bort).
   return () => {
     if (timer !== undefined) window.clearTimeout(timer);
     cancelAnimationFrame(raf);
+    window.removeEventListener("mousemove", onWinMove);
+    window.removeEventListener("mouseup", onWinUp);
+    window.removeEventListener("resize", onResize);
   };
 }
 

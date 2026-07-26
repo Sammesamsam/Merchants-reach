@@ -15,6 +15,10 @@ export {
   neighbors,
   axialToPixel,
   pixelToAxial,
+  offsetToPixel,
+  pixelToOffset,
+  offsetToCube,
+  cubeToOffset,
   countResources,
   RESOURCE_YIELD,
 } from "./map";

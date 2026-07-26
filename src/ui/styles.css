@@ -957,16 +957,20 @@ body.debug .bp-roi {
   color: #1a130a;
   font-weight: 700;
 }
-/* I kartläge sköter kartvyn sin egen loop → dölj classic-header-kontroller. */
+/* I kartläge sköter kartvyn sin egen loop → dölj classic-header-kontroller.
+ * 0.14: dölj även den globala classic-statsraden (dubblett mot kartans egen statsrad). */
 body.map-mode #playpause,
 body.map-mode #step,
 body.map-mode #speeds,
-body.map-mode #debug-toggle {
+body.map-mode #debug-toggle,
+body.map-mode .stats {
   display: none;
 }
 
+/* 0.14 "Kartan som hjälte": kartvyn får kartans proportioner (JS sätter aspect-ratio på
+ * viewporten) och fyller kolumnbredden utan tomma band; sidopanelen behåller sin bredd. */
 .map-view {
-  padding: 16px 24px 40px;
+  padding: 12px 20px 24px;
 }
 .mv-toolbar {
   display: flex;
@@ -1018,18 +1022,51 @@ body.map-mode #debug-toggle {
   gap: 20px;
   align-items: start;
 }
+/* 0.14: kartan är hjälten — viewporten klipper (overflow) för zoom/pan; stagen transformeras. */
 .mv-canvas-wrap {
   position: relative;
-}
-#mv-canvas {
-  width: 100%;
-  height: auto;
-  image-rendering: pixelated;
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: #0d1622;
-  cursor: crosshair;
   box-shadow: var(--shadow);
+}
+.mv-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+#mv-canvas {
+  display: block;
+  image-rendering: pixelated;
+  background: #0d1622;
+  cursor: crosshair;
+}
+.mv-canvas-wrap.panning,
+.mv-canvas-wrap.panning #mv-canvas {
+  cursor: grabbing;
+}
+.mv-zoom {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mv-zoom .btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  font-size: 18px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(28, 22, 15, 0.92);
 }
 .mv-floats {
   position: absolute;
@@ -1046,10 +1083,18 @@ body.map-mode #debug-toggle {
   pointer-events: none;
 }
 .mv-legend {
-  margin-top: 8px;
+  position: absolute;
+  left: 10px;
+  right: 56px;
+  bottom: 10px;
+  z-index: 2;
   font-size: 11px;
   color: var(--muted);
-  line-height: 1.5;
+  line-height: 1.4;
+  background: rgba(13, 22, 34, 0.72);
+  padding: 6px 9px;
+  border-radius: 6px;
+  pointer-events: none;
 }
 .mv-panel h3 {
   font-size: 13px;

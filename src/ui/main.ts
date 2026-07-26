@@ -571,15 +571,12 @@ function init(): void {
   el<HTMLButtonElement>("export-csv").addEventListener("click", exportCSV);
 
   // Vy-växlare (0.4): classic 3-stadsvy ↔ kartvy. Kartvyn monteras lat en gång.
+  // 0.14 "Kartvyn": kartan är STANDARDVYN (hjälten); classic demoteras bakom växlaren.
   let mapMounted = false;
-  el("view-toggle").addEventListener("click", (ev) => {
-    const b = (ev.target as HTMLElement).closest<HTMLElement>(".view-btn");
-    if (!b) return;
-    const view = b.dataset.view;
+  function switchView(mapView: boolean): void {
     for (const btn of Array.from(document.querySelectorAll<HTMLElement>(".view-btn"))) {
-      btn.classList.toggle("selected", btn === b);
+      btn.classList.toggle("selected", (btn.dataset.view === "map") === mapView);
     }
-    const mapView = view === "map";
     document.body.classList.toggle("map-mode", mapView);
     el("classic-view").classList.toggle("hidden", mapView);
     el("map-view").classList.toggle("hidden", !mapView);
@@ -590,12 +587,18 @@ function init(): void {
         mapMounted = true;
       }
     }
+  }
+  el("view-toggle").addEventListener("click", (ev) => {
+    const b = (ev.target as HTMLElement).closest<HTMLElement>(".view-btn");
+    if (!b) return;
+    switchView(b.dataset.view === "map");
   });
 
   setSpeed(1);
   setDebug(debug); // sätter body-klass + knappstatus utifrån ?debug=1
   renderShocks();
   render();
+  switchView(true); // 0.14: starta i kartläge (kartan som hjälte)
   requestAnimationFrame(animate);
 }
 

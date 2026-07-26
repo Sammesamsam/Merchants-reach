@@ -7,6 +7,10 @@ import {
   hexDistance,
   axialToPixel,
   pixelToAxial,
+  offsetToPixel,
+  pixelToOffset,
+  offsetToCube,
+  cubeToOffset,
   neighbors,
   hasWaterAccess,
   profileFromHinterland,
@@ -61,24 +65,77 @@ function components(map: GameMap, isMember: (t: GameMap["tiles"][number]) => boo
   return out;
 }
 
-describe("0.6 — hex-geometri", () => {
-  it("hex-avstånd: symmetriskt, noll till sig själv, ett till grannar", () => {
+describe("0.6/0.14 — hexgeometri (offset-rektangel)", () => {
+  const grid = { width: 40, height: 30 };
+  // Cellerna på hex-avstånd exakt 1 från (col,row), oberoende härledda ur hexDistance.
+  function distanceOneCells(col: number, row: number): Set<string> {
+    const out = new Set<string>();
+    for (let r = 0; r < grid.height; r++)
+      for (let c = 0; c < grid.width; c++)
+        if (hexDistance(col, row, c, r) === 1) out.add(`${c},${r}`);
+    return out;
+  }
+
+  it("test:distance-preserved — avstånd: symmetriskt, noll till sig själv, ett till grannar", () => {
     expect(hexDistance(5, 5, 5, 5)).toBe(0);
     expect(hexDistance(3, 4, 7, 2)).toBe(hexDistance(7, 2, 3, 4));
-    // De sex axial-grannarna ligger på avstånd exakt 1.
-    for (const [dq, dr] of [
-      [1, 0],
-      [1, -1],
-      [0, -1],
-      [-1, 0],
-      [-1, 1],
-      [0, 1],
-    ]) {
-      expect(hexDistance(10, 10, 10 + dq, 10 + dr)).toBe(1);
+    // De sex OFFSET-grannarna (paritetsberoende) ligger på avstånd exakt 1 — jämn OCH udda rad.
+    for (const [col, row] of [
+      [10, 10],
+      [10, 11],
+    ] as const) {
+      const nbrs = neighbors(grid, col, row);
+      expect(nbrs.length).toBe(6);
+      for (const [nc, nr] of nbrs) expect(hexDistance(col, row, nc, nr)).toBe(1);
     }
   });
 
-  it("pixel-omvandling är inverterbar för heltalshexar", () => {
+  it("test:offset-neighbors — sex paritetskorrekta grannar; kub-konvertering är bijektion", () => {
+    // neighbors() ska sammanfalla EXAKT med cellerna på hex-avstånd 1 (korsvaliderar mot hexDistance).
+    for (const [col, row] of [
+      [10, 10],
+      [10, 11],
+    ] as const) {
+      const got = new Set(neighbors(grid, col, row).map(([c, r]) => `${c},${r}`));
+      expect(got).toEqual(distanceOneCells(col, row));
+    }
+    // Jämn och udda rad ger OLIKA grannmängder (offset-paritet).
+    const even = new Set(neighbors(grid, 10, 10).map(([c, r]) => `${c},${r}`));
+    const odd = new Set(neighbors(grid, 10, 11).map(([c, r]) => `${c},${r}`));
+    expect(even).not.toEqual(odd);
+    // Kub↔offset är en bijektion över rutnätet.
+    for (let row = 0; row < grid.height; row++)
+      for (let col = 0; col < grid.width; col++) {
+        const { x, z } = offsetToCube(col, row);
+        expect(cubeToOffset(x, z)).toEqual({ col, row });
+      }
+  });
+
+  it("test:map-fills-rectangle — vänsterkanten zigzaggar inom en halv hex (ingen kumulativ skjuvning)", () => {
+    const size = 16;
+    const halfHex = 0.5 * Math.sqrt(3) * size;
+    let minLeft = Infinity;
+    let maxLeft = -Infinity;
+    for (let row = 0; row < grid.height; row++) {
+      const px = offsetToPixel(0, row, size).px;
+      minLeft = Math.min(minLeft, px);
+      maxLeft = Math.max(maxLeft, px);
+    }
+    // Ingen rad börjar mer än en halv hex från kartans vänsterkant (romben skulle växa linjärt).
+    expect(maxLeft - minLeft).toBeCloseTo(halfHex, 6);
+    expect(maxLeft).toBeLessThanOrEqual(halfHex + 1e-9);
+  });
+
+  it("test:click-round-trip — pixelToOffset(offsetToPixel(col,row)) == (col,row) för alla celler", () => {
+    const size = 16;
+    for (let row = 0; row < grid.height; row++)
+      for (let col = 0; col < grid.width; col++) {
+        const { px, py } = offsetToPixel(col, row, size);
+        expect(pixelToOffset(px, py, size)).toEqual({ col, row });
+      }
+  });
+
+  it("axial-hjälparen (riktningsvektorer för hex-ringar) är fortsatt inverterbar", () => {
     const size = 16;
     for (let r = 0; r < 20; r += 3) {
       for (let q = 0; q < 20; q += 3) {

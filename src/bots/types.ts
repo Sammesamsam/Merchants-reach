@@ -1,5 +1,6 @@
 import type {
   Action,
+  ColonyConfig,
   FoundingConfig,
   FreightConfig,
   GameState,
@@ -56,6 +57,8 @@ export interface BotContext {
   map?: GameMap;
   /** Regler för stadsgrundande (0.4). Undefined utan karta. */
   founding?: FoundingConfig;
+  /** Kolonimodell (0.16). Undefined utan colony-läge → botarna spelar auto-omlandsmodellen. */
+  colony?: ColonyConfig;
 }
 
 /**

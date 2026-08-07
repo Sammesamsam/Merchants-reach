@@ -185,7 +185,7 @@ export function createDefaultConfig(seed = 1): SimConfig {
  */
 export function createMapConfig(
   seed = 1,
-  opts: { sizing?: boolean; dynamics?: boolean; distance?: boolean; ports?: boolean; resolution?: number } = {},
+  opts: { sizing?: boolean; dynamics?: boolean; distance?: boolean; ports?: boolean; colony?: boolean; resolution?: number } = {},
 ): SimConfig {
   const config = createDefaultConfig(seed);
   config.cities = []; // tom karta — allt grundas via foundCity
@@ -357,6 +357,35 @@ export function createMapConfig(
     participation: 0.7,
     glutFloor: 0.5,
   };
+  // 0.16 "Kolonierna": gate {colony} (ortogonal, som distance/ports). Slår om foundCity till
+  // en byggnadsdriven modell (staden föds tom, produktion härleds ur placerade byggnader).
+  // Kräver dynamics (labor/tiers/growth). Runda tal, GROV balans — kalibrerade vid k=1.
+  // Radier (byggbar/extraktion) är distansmått → × k i applyResolution; extraktionen är
+  // area-normaliserad så en åder ger samma total över k.
+  if (opts.colony) {
+    config.colony = {
+      // Basmat (grain 4/tick) < en bys matbehov (pop 80 × 0.1 = 8) → en koloni MÅSTE
+      // importera mat (§8: matlogistiken blir ett spelbeslut). Grace mot direkt svält.
+      baseFood: 4,
+      baseFoodGood: "grain",
+      // Byggbar radie växer milt med tier (§14 default: ja, mild). × k i applyResolution.
+      buildableRadiusByTier: { village: 3, town: 4, city: 5 },
+      // Bas-extraktionsradie ρ0. Radien växer sekundärt med nivå (radiusFactorByLevel).
+      extractionRadius: 2,
+      // Uppgradering: primärt mer per hex (rate), sekundärt lite större radie. radiusFactor
+      // vald så heltalsradien FAKTISKT växer (ρ0=2 → R = 2/3/4 per nivå vid k=1).
+      radiusFactorByLevel: [1, 1.5, 2],
+      rateFactorByLevel: [1, 1.7, 2.6],
+      // Byggkostnad per storlek (bygg + uppgradering). Förädling dyrare än extraktor.
+      extractorCosts: [1200, 3000, 7000],
+      refinerCosts: [1600, 4000, 9000],
+      buildTime: 20,
+      refinerInputPerOutput: 2,
+      refinerCapacityByLevel: [8, 16, 26],
+      // Utdelning på absorberad extraktion (återbrukar 0.3:s no-money-printer-modell).
+      dividendShare: 0.5,
+    };
+  }
   applyResolution(config, opts.resolution);
   return config;
 }
@@ -383,6 +412,19 @@ function applyResolution(config: SimConfig, resolution?: number): void {
     config.founding.exclusionRadius *= k;
     if (config.founding.startExclusionRadius !== undefined) config.founding.startExclusionRadius *= k;
     config.founding.harvestRadius *= k;
+  }
+  // Colony-radier (0.16) är också distansmått → × k. Byggbar radie per tier + extraktionsradie.
+  // Extraktionen är area-normaliserad i motorn (÷ skiv-cellkvot) så en åder ger samma total.
+  if (config.colony) {
+    config.colony = {
+      ...config.colony,
+      extractionRadius: config.colony.extractionRadius * k,
+      buildableRadiusByTier: {
+        village: config.colony.buildableRadiusByTier.village * k,
+        town: config.colony.buildableRadiusByTier.town * k,
+        city: config.colony.buildableRadiusByTier.city * k,
+      },
+    };
   }
   // Per-steg-kostnader → ÷ k (enda äkta per-steg-storheterna; bara i distansläget via findPath).
   if (config.freight.terrainStepCost) config.freight.terrainStepCost = scaleTerrain(config.freight.terrainStepCost, 1 / k);

@@ -2,9 +2,11 @@ import { GOODS } from "./types";
 import type {
   Action,
   BuildingState,
+  BuildingKind,
   CityConfig,
   CityState,
   CityTier,
+  ColonyBuilding,
   GameState,
   Good,
   GoodMap,
@@ -16,8 +18,9 @@ import type {
   TraderConfig,
   TraderState,
 } from "./types";
+import { EXTRACTOR_RESOURCE, REFINER_CHAIN } from "./types";
 import { Rng } from "./rng";
-import { resolveMap, profileFromHinterland, hexDistance, hasWaterAccess, findPath } from "./map";
+import { resolveMap, profileFromHinterland, hexDistance, hasWaterAccess, findPath, RESOURCE_YIELD } from "./map";
 import type { GameMap, PathResult } from "./map";
 
 /** Intern plan för en autonom leverans (aldrig del av publikt tillstånd). */
@@ -141,6 +144,8 @@ export class Engine {
   private readonly submarkets: boolean;
   /** 0.9-arbetskraftsmodell på? (dynamics OCH labor-config satt.) Annars pop-oberoende produktion. */
   private readonly labor: boolean;
+  /** 0.16-colony-läge på? (dynamics OCH colony-config satt.) Annars auto-omlandsmodellen (0.4–0.15). */
+  private readonly colony: boolean;
   /** Arbetskraftsfaktor per stad-id och vara (0..1) för INNEVARANDE tick. 1 = full bemanning. */
   private laborFactors: Map<string, GoodMap> = new Map();
   /** Courtage-genomströmning per hub-id denna tick (units omfördelade FRÅN pool TILL subs). */
@@ -167,10 +172,12 @@ export class Engine {
   /** Tier-lyft under senaste tick() (transient telemetri för UI-toast). */
   private tierUpsThisTick: { cityId: string; name: string; tier: CityTier }[] = [];
 
-  constructor(config: SimConfig) {
+  constructor(config: SimConfig, mapOverride?: GameMap | null) {
     this.config = config;
     this.rng = new Rng(config.seed);
-    this.map = resolveMap(config);
+    // mapOverride låter tester injicera en handgjord karta (resurser på kända hexar) i st.f.
+    // den procedurgenererade — kärnlogiken oförändrad (undefined → resolveMap som vanligt).
+    this.map = mapOverride !== undefined ? mapOverride : resolveMap(config);
 
     // Marknader (§8 v0.2): en per HUB-stad, seedad från hubbens startlager. Submarknader
     // (0.8, role='sub') får INGEN egen marknad — de pekar på hubbens marknad via marketId
@@ -189,6 +196,7 @@ export class Engine {
       routes: [],
       buildings: [],
       ports: [],
+      colonyBuildings: [],
       submarketFlows: [],
     };
     this.nativeGoods = new Map(
@@ -231,6 +239,9 @@ export class Engine {
     // tak-styrs av befolkningen (jobb-allokering). Utan detta är produktionen pop-oberoende
     // (classic/0.7/0.8 orört, 78691 orörd).
     this.labor = this.dynamics && !!config.labor;
+    // 0.16-colony: byggnadsdriven stad. Aktiv bara med dynamiken OCH när colony-config finns.
+    // Utan detta är foundCity auto-omlandsmodellen (0.4–0.15 orört, GreedyBot 78691 kartlös/orörd).
+    this.colony = this.dynamics && !!config.colony;
     for (const c of config.cities) this.initCityDynamics(c.id, c.tier ?? "village");
   }
 
@@ -303,6 +314,16 @@ export class Engine {
         pendingLevel: p.pendingLevel,
         buildTicksRemaining: p.buildTicksRemaining,
       })),
+      colonyBuildings: this.state.colonyBuildings.map((b) => ({
+        id: b.id,
+        cityId: b.cityId,
+        ownerId: b.ownerId,
+        kind: b.kind,
+        pos: { x: b.pos.x, y: b.pos.y },
+        level: b.level,
+        pendingLevel: b.pendingLevel,
+        buildTicksRemaining: b.buildTicksRemaining,
+      })),
       submarketFlows: this.state.submarketFlows.map((f) => ({ ...f })),
     };
   }
@@ -355,6 +376,12 @@ export class Engine {
         return;
       case "upgradePort":
         this.upgradePort(action.cityId, action.ownerId);
+        return;
+      case "buildColonyBuilding":
+        this.buildColonyBuilding(action.cityId, action.ownerId, action.kind, action.x, action.y);
+        return;
+      case "upgradeColonyBuilding":
+        this.upgradeColonyBuilding(action.buildingId, action.ownerId);
         return;
       case "foundCity":
         this.foundCity(action.ownerId, action.x, action.y);
@@ -577,6 +604,23 @@ export class Engine {
 
     owner.cash -= cost;
     const id = `founded-${this.state.cities.length}-${x}-${y}`;
+    // 0.16-colony: staden föds TOM. Ingen auto-omlandsproduktion, inga auto-refinerier —
+    // produktionen härleds varje tick ur placerade byggnader (§9). En liten GRATIS basmat
+    // (§8) håller kolonin från direkt svält innan spelaren hunnit bygga; resten importeras.
+    if (this.colony) {
+      const col = this.config.colony!;
+      const cfg: CityConfig = {
+        id,
+        name: id,
+        population: founding.startPopulation,
+        production: { [col.baseFoodGood]: col.baseFood },
+        refineries: [],
+        startInventory: founding.startInventory,
+        pos: { x, y },
+      };
+      this.registerCity(cfg, ownerId);
+      return;
+    }
     const profile = profileFromHinterland(map, x, y, founding.harvestRadius);
     // Förädlingskedjor efter omlandet (0.11): spannmål→öl, ull→kläde, malm→stål→verktyg.
     // Varje steg är marginalgrindat i refine() → kedjan självbegränsas. Geografin (vilka
@@ -792,6 +836,199 @@ export class Engine {
   private tierAtLeast(a: CityTier, b: CityTier): boolean {
     const order: Record<CityTier, number> = { village: 0, town: 1, city: 2 };
     return order[a] >= order[b];
+  }
+
+  // ── 0.16 "Kolonierna" — placerade, typade byggnader (gate `colony`) ───────────
+
+  private colonyBuilding(id: string): ColonyBuilding | undefined {
+    return this.state.colonyBuildings.find((b) => b.id === id);
+  }
+
+  /** Kostnad för en colony-byggnad av given typ på given nivå (1-indexerad). Delad (0.11-läxan). */
+  private colonyCostForKind(kind: BuildingKind, level: number): number {
+    const col = this.config.colony!;
+    const costs = kind in REFINER_CHAIN ? col.refinerCosts : col.extractorCosts;
+    return costs[Math.min(costs.length - 1, Math.max(0, level - 1))];
+  }
+
+  /** Stadens byggbara radie (hexringar), tier-beroende (§4/§14 default: växer milt). */
+  private buildableRadiusFor(cityId: string): number {
+    const col = this.config.colony!;
+    const tier = this.tierByCity.get(cityId) ?? "village";
+    return col.buildableRadiusByTier[tier];
+  }
+
+  /**
+   * Placerar en typad colony-byggnad (0.16 §3): nivå 1-kostnaden dras direkt. Validerar
+   * deterministiskt: colony-läge på, staden finns och är EGEN, hexen ligger på kartan (ej
+   * vatten) OCH inom stadens byggbara radie, ägaren har råd. Effekt (extraktion/förädling)
+   * efter byggtiden. Ogiltig placering = ren no-op (aldrig tyst avvisad via fel kostnad —
+   * delad kostnadsfunktion). Flera av samma typ tillåtna (id-nycklad).
+   */
+  private buildColonyBuilding(cityId: string, ownerId: string, kind: BuildingKind, x: number, y: number): void {
+    if (!this.colony || !this.map) return;
+    const city = this.city(cityId);
+    const owner = this.trader(ownerId);
+    if (!city || !owner || !city.pos) return;
+    if (this.foundedBy.get(cityId) !== ownerId) return; // bara egen stad
+    if (!Number.isInteger(x) || !Number.isInteger(y)) return;
+    if (x < 0 || y < 0 || x >= this.map.width || y >= this.map.height) return;
+    if (this.map.tiles[y * this.map.width + x].terrain === "water") return; // ej på hav
+    if (hexDistance(x, y, city.pos.x, city.pos.y) > this.buildableRadiusFor(cityId)) return; // utom byggbar radie
+    const cost = this.colonyCostForKind(kind, 1);
+    if (cost > owner.cash) return;
+    owner.cash -= cost;
+    const id = `colony-${this.state.colonyBuildings.length}-${kind}-${x}-${y}`;
+    this.state.colonyBuildings.push({
+      id,
+      cityId,
+      ownerId,
+      kind,
+      pos: { x, y },
+      level: 0,
+      pendingLevel: 1,
+      buildTicksRemaining: this.config.colony!.buildTime,
+    });
+  }
+
+  /**
+   * Uppgraderar en colony-byggnad ett steg (max nivå 3). Målnivåns kostnad dras direkt; bara
+   * ägaren, och bara när inget bygge pågår. Effekt efter byggtiden. Ogiltig = ren no-op.
+   */
+  private upgradeColonyBuilding(buildingId: string, ownerId: string): void {
+    if (!this.colony) return;
+    const b = this.colonyBuilding(buildingId);
+    if (!b || b.ownerId !== ownerId) return;
+    if (b.buildTicksRemaining > 0 || b.level >= 3) return;
+    const owner = this.trader(ownerId);
+    if (!owner) return;
+    const cost = this.colonyCostForKind(b.kind, b.level + 1);
+    if (cost > owner.cash) return;
+    owner.cash -= cost;
+    b.pendingLevel = b.level + 1;
+    b.buildTicksRemaining = this.config.colony!.buildTime;
+  }
+
+  /** Publik kostnad för nästa nivå av en colony-byggnad (UI). level=0 → bygga (nivå 1). */
+  colonyBuildCost(kind: BuildingKind, level: number): number {
+    if (!this.config.colony) return Infinity;
+    return this.colonyCostForKind(kind, level + 1);
+  }
+
+  /** Publik byggbar radie för en stad (UI). 0 utan colony-läge. */
+  buildableRadius(cityId: string): number {
+    if (!this.colony) return 0;
+    return this.buildableRadiusFor(cityId);
+  }
+
+  /** Rå extraktion/tick FÖRE arbetskraftsgrind för en byggnad (test/UI). 0 om ej extraktor/klar. */
+  colonyOutputOf(buildingId: string): number {
+    if (!this.colony) return 0;
+    const b = this.colonyBuilding(buildingId);
+    return b ? this.colonyExtractorOutput(b) : 0;
+  }
+
+  /** Effektiv extraktionsradie (hexringar) för en byggnad (test/UI). 0 om okänd. */
+  extractionRadiusOf(buildingId: string): number {
+    if (!this.colony) return 0;
+    const b = this.colonyBuilding(buildingId);
+    return b ? this.extractionRadiusFor(b) : 0;
+  }
+
+  /** Arbetskraftsfaktor (0..1) för en vara i en stad detta tick (test/UI). 1 utan labor. */
+  laborFactorOf(cityId: string, good: Good): number {
+    return this.laborFactorFor(cityId, good);
+  }
+
+  /**
+   * Effektiv extraktionsradie (hexringar) för en byggnad (0.16 §6): ρ(ℓ) =
+   * config.extractionRadius (= ρ0 × k) × radiusFactor(ℓ). Golvad till heltal för
+   * cellräkningen. Uppgradering ger sekundärt lite större radie (primärt mer per hex).
+   */
+  private extractionRadiusFor(b: ColonyBuilding): number {
+    const col = this.config.colony!;
+    const lvl = Math.max(1, b.level);
+    const rf = col.radiusFactorByLevel[Math.min(col.radiusFactorByLevel.length - 1, lvl - 1)];
+    return Math.floor(col.extractionRadius * rf);
+  }
+
+  /**
+   * Vinnaren av en nod-hex bland samma-typ-byggnader (0.16 §14, claim): den NÄRMASTE
+   * byggnaden av samma kind vars radie täcker hexen; tie-break på byggnads-id (deterministiskt).
+   * Bara FÄRDIGA byggnader (level≥1) tävlar. Gör "placera en till för att täcka mer" meningsfullt.
+   */
+  private claimWinner(hx: number, hy: number, kind: BuildingKind): ColonyBuilding | undefined {
+    let best: ColonyBuilding | undefined;
+    let bestD = Infinity;
+    for (const b of this.state.colonyBuildings) {
+      if (b.kind !== kind || b.level < 1) continue;
+      const d = hexDistance(hx, hy, b.pos.x, b.pos.y);
+      if (d > this.extractionRadiusFor(b)) continue;
+      if (d < bestD || (d === bestD && best && b.id < best.id)) {
+        bestD = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Rå extraktionssumma S för en extraktor (0.16 §6): Σ över täckta, CLAIMade nod-hexar av
+   * RESOURCE_YIELD[res] × richness. Läser kartan. 0 för förädling / utan matchande nod i radien.
+   */
+  private extractionRawSum(b: ColonyBuilding): number {
+    const res = EXTRACTOR_RESOURCE[b.kind];
+    if (!res || !this.map || b.level < 1) return 0;
+    const R = this.extractionRadiusFor(b);
+    const yieldPer = RESOURCE_YIELD[res][res] ?? 0;
+    const { width, height } = this.map;
+    const minY = Math.max(0, b.pos.y - R);
+    const maxY = Math.min(height - 1, b.pos.y + R);
+    const minX = Math.max(0, b.pos.x - R);
+    const maxX = Math.min(width - 1, b.pos.x + R);
+    let S = 0;
+    for (let ty = minY; ty <= maxY; ty++) {
+      for (let tx = minX; tx <= maxX; tx++) {
+        if (hexDistance(b.pos.x, b.pos.y, tx, ty) > R) continue;
+        const tile = this.map.tiles[ty * width + tx];
+        if (tile.resource !== res) continue;
+        // Claim: hexen räknas bara om DENNA byggnad är dess vinnare (närmast, tie-break id).
+        const winner = this.claimWinner(tx, ty, b.kind);
+        if (winner && winner.id !== b.id) continue;
+        S += yieldPer * tile.richness;
+      }
+    }
+    return S;
+  }
+
+  /** Antal celler i en hex-skiva med cell-radie n: A(n) = 3n² + 3n + 1. */
+  private static hexDiscCells(n: number): number {
+    return 3 * n * n + 3 * n + 1;
+  }
+
+  /**
+   * Extraktion/tick FÖRE arbetskraftsgrind (0.16 §6): out0 = rateFactor(ℓ) · (1/k²-normalisering)
+   * · S. Normaliseringen är den EXAKTA skiv-cellkvoten A(R₀)/A(R), R₀ = R/k (samma försonings-
+   * kontrakt som 0.15:s profileFromHinterland) → en åder ger SAMMA total vid k=1 och k=3 (H2).
+   * Förankrat: k=1 → R₀=R → faktor 1 → referens-talen exakt (test:extraction-k-anchored).
+   */
+  private colonyExtractorOutput(b: ColonyBuilding): number {
+    const col = this.config.colony!;
+    if (!(b.kind in EXTRACTOR_RESOURCE) || b.level < 1) return 0;
+    const S = this.extractionRawSum(b);
+    if (S <= 0) return 0;
+    const rate = col.rateFactorByLevel[Math.min(col.rateFactorByLevel.length - 1, b.level - 1)];
+    const R = this.extractionRadiusFor(b);
+    const k = Math.max(1, Math.floor(this.map?.resolution ?? 1));
+    const norm = k === 1 ? 1 : Engine.hexDiscCells(R / k) / Engine.hexDiscCells(R);
+    return rate * norm * S;
+  }
+
+  /** Förädlings-kapacitet/tick för en förädlingsbyggnad (0.16): capacityByLevel(ℓ). 0 annars. */
+  private colonyRefinerCapacity(b: ColonyBuilding): number {
+    const col = this.config.colony!;
+    if (!(b.kind in REFINER_CHAIN) || b.level < 1) return 0;
+    return col.refinerCapacityByLevel[Math.min(col.refinerCapacityByLevel.length - 1, b.level - 1)];
   }
 
   /**
@@ -1288,6 +1525,12 @@ export class Engine {
       if (this.labor) this.computeLaborFactors(city, cfg);
       this.produce(city, cfg);
       this.applyBuildings(city);
+      // 0.16-colony: extraktorer producerar råvara (out × labor) + utdelning; förädling
+      // omvandlar den. Körs efter basmat/0.3-byggnader, före konsumtion. No-op utan colony.
+      if (this.colony) {
+        this.applyColonyExtractors(city);
+        this.refineColony(city);
+      }
       this.refine(city, cfg);
       this.consume(city);
     }
@@ -1311,6 +1554,8 @@ export class Engine {
     if (this.submarkets) this.advanceSubmarketFlows();
     this.advanceBuildings();
     this.advancePorts();
+    // 0.16-colony: framflytta pågående byggen (extraktor/förädling). No-op utan colony.
+    if (this.colony) this.advanceColonyBuildings();
     // 0.7: tvåmotorstillväxt + tier-lyft körs SIST, efter att tickens handel (dispatch
     // + framkomst) bokförts i handelssaldot. No-op utan dynamics.
     if (this.dynamics) this.updateGrowthAndTiers();
@@ -1389,6 +1634,19 @@ export class Engine {
     }
     // Förädling (t.ex. bryggeri): bemanningen av bruket = kapaciteten.
     for (const r of cfg.refineries) potential[r.output] += r.capacityPerTick;
+
+    // 0.16-colony: placerade byggnader är egna sektorer (§7). Extraktor → area-normaliserad
+    // rå-output (out0); förädling → kapaciteten. Fold in i potential så den MJUKA arbetskrafts-
+    // grinden gäller dem: en överbyggd stad svälter på arbetskraft av sig själv (H3).
+    if (this.colony) {
+      for (const b of this.state.colonyBuildings) {
+        if (b.cityId !== city.id || b.level <= 0) continue;
+        const res = EXTRACTOR_RESOURCE[b.kind];
+        if (res) potential[res] += this.colonyExtractorOutput(b);
+        const chain = REFINER_CHAIN[b.kind];
+        if (chain) potential[chain.output] += this.colonyRefinerCapacity(b);
+      }
+    }
 
     // Arbetskraftsbehov vid full bemanning + totalbehov — men bara för LÖNSAMMA sektorer.
     // En glutad sektor (pris < baspris × glutFloor) bemannas inte: arbetarna lämnar och
@@ -1498,6 +1756,67 @@ export class Engine {
     if (changed) {
       this.pathCache.clear();
       this.portHexCache = null;
+    }
+  }
+
+  /**
+   * Extraktorernas produktion (0.16 §6/§9). Varje färdig extraktor tillför sin
+   * area-normaliserade rå-output × arbetskraftsfaktor till stadens lager och betalar
+   * ägaren utdelning på den ABSORBERADE andelen (samma no-money-printer som 0.3): en
+   * mättad marknad decayar överskottet osålt → utdelning mot noll. Råvaror utan lokal
+   * efterfrågan (t.ex. ironOre) ger 0 utdelning — de tjänar via förädling/rutter. Ingen RNG.
+   */
+  private applyColonyExtractors(city: CityState): void {
+    const col = this.config.colony!;
+    for (const b of this.state.colonyBuildings) {
+      if (b.cityId !== city.id || b.level <= 0) continue;
+      const res = EXTRACTOR_RESOURCE[b.kind];
+      if (!res) continue;
+      const units = this.colonyExtractorOutput(b) * this.laborFactorFor(city.id, res);
+      if (units <= 0) continue;
+      city.inventory[res] += units;
+      const owner = this.trader(b.ownerId);
+      if (!owner) continue;
+      const demand = city.population * this.perCapita(city.id, res);
+      const stock = city.inventory[res];
+      const absorbed = stock > 1e-6 ? (Math.min(demand, stock) / stock) * units : 0;
+      const dividend = col.dividendShare * city.prices[res] * absorbed;
+      owner.cash += dividend;
+      if (dividend > 1e-9) {
+        this.dividendsThisTick.push({ cityId: city.id, ownerId: b.ownerId, good: res, amount: dividend });
+      }
+    }
+  }
+
+  /**
+   * Förädlingsbyggnadernas omvandling (0.16 §6): input→output, marginalgrindat (förädla bara
+   * när output är värt mer än insatsen), input-begränsat och arbetskraftsgrindat (kapaciteten
+   * × laborFactor). Samma självbegränsning som 0.3-refineriet. Ingen RNG.
+   */
+  private refineColony(city: CityState): void {
+    const col = this.config.colony!;
+    for (const b of this.state.colonyBuildings) {
+      if (b.cityId !== city.id || b.level <= 0) continue;
+      const chain = REFINER_CHAIN[b.kind];
+      if (!chain) continue;
+      const inputCost = city.prices[chain.input] * col.refinerInputPerOutput;
+      if (city.prices[chain.output] <= inputCost) continue; // olönsamt → förädla inte
+      const available = city.inventory[chain.input];
+      const maxFromInput = Math.floor(available / col.refinerInputPerOutput);
+      const cap = this.colonyRefinerCapacity(b) * this.laborFactorFor(city.id, chain.output);
+      const output = Math.min(maxFromInput, cap);
+      if (output <= 0) continue;
+      city.inventory[chain.input] -= output * col.refinerInputPerOutput;
+      city.inventory[chain.output] += output;
+    }
+  }
+
+  /** Framflyttar pågående colony-byggen; en ny nivå träder i kraft när byggtiden når 0. */
+  private advanceColonyBuildings(): void {
+    for (const b of this.state.colonyBuildings) {
+      if (b.buildTicksRemaining <= 0) continue;
+      b.buildTicksRemaining -= 1;
+      if (b.buildTicksRemaining === 0) b.level = b.pendingLevel;
     }
   }
 
@@ -1762,6 +2081,6 @@ export class Engine {
 }
 
 /** Bekvämlighetsfabrik. */
-export function createEngine(config: SimConfig): Engine {
-  return new Engine(config);
+export function createEngine(config: SimConfig, mapOverride?: GameMap | null): Engine {
+  return new Engine(config, mapOverride);
 }

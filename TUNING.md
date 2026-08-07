@@ -931,4 +931,62 @@ transform (väg (a)) på en `.mv-stage` (canvas + floats) i overflow-gömd viewp
 GreedyBot 78691 + classic orörda. **154 tester gröna** (geography 7→2, kartan hexgeometri 2→5; nettosumma).
 
 
+## 0.16 "Kolonierna" — städer som byggda strukturer (M1, BYGGD)
+
+Pivot: en stad föds **tom** (bara basmat); produktionen härleds varje tick ur **placerade, typade
+byggnader** (§9). Gate `{colony}` (ortogonal, som `distance`/`ports`, kräver `dynamics`). Utan gaten =
+0.15 bit-identiskt. Kalibrerat vid **k=1** (deterministiskt), spelat vid **k=3**. GreedyBot 78691 +
+classic kartlösa → orörda.
+
+| Parameter (`config.colony`) | Värde (k=1) | Roll |
+|---|---|---|
+| `baseFood` / `baseFoodGood` | **4 grain/tick** | gratis grace-mat; < bys matbehov (pop 80 × 0,1 = 8) → import KRÄVS (§8) |
+| `buildableRadiusByTier` | **village 3 · town 4 · city 5** (× k) | stadens byggbara radie (växer milt m. tier, §14) |
+| `extractionRadius` (ρ0) | **2** (× k) | bas-extraktionsradie; ρ(ℓ) = ρ0 × radiusFactor(ℓ) |
+| `radiusFactorByLevel` | **[1, 1.5, 2]** | R = 2/3/4 per nivå (k=1); vald så heltalsradien FAKTISKT växer |
+| `rateFactorByLevel` | **[1, 1.7, 2.6]** | primär uppgraderingsspak (mer per täckt hex) |
+| `extractorCosts` | **[1200, 3000, 7000]** | bygg + uppgradering per nivå |
+| `refinerCosts` | **[1600, 4000, 9000]** | förädling dyrare än extraktor |
+| `buildTime` | **20** | som produktionsbyggnader (0.3) |
+| `refinerInputPerOutput` / `refinerCapacityByLevel` | **2** / **[8, 16, 26]** | förädling: input→output, kapacitet/tick per nivå |
+| `dividendShare` | **0.5** | utdelning på absorberad extraktion (återbruk 0.3:s no-money-printer) |
+
+**Extraktionsformel (§6):** `out(b) = rateFactor(ℓ) · norm · Σ_claimade RESOURCE_YIELD[res]·richness · laborFactor`.
+`norm = A(R/k)/A(R)`, `A(n)=3n²+3n+1` (exakt skiv-cellkvot, samma försoningskontrakt som 0.15). Förankrat:
+k=1 → norm=1 (referens exakt). Katalogen är heltalsvänlig (ρ0·radiusFactor ∈ ℤ, ×k delbart) → R/k heltal
+→ en åder ger EXAKT samma total vid k=1/k=3 (H2, area-förankrat). **Claim (§14 default):** en nod-hex
+skördas av NÄRMASTE samma-typ-byggnad (tie-break byggnads-id) → "placera en till för att täcka mer" är
+meningsfullt.
+
+**Kinds:** extraktorer woodCutter→timber, ironMiner→ironOre, quarry→stone, farm→grain, fishery→fish;
+förädling brewery (grain→beer), smelter (ironOre→steel), workshop (steel→tools). Typ ⇒ fast mål-resurs.
+
+**Mjuk labor-grind (§7, H3):** varje byggnad foldas in i 0.9:s `potential` som en sektor; underbemanning
+stryper `output` (laborFactor < 1) — en överbyggd stad svälter på arbetskraft av sig själv. Ingen hård
+blockering. Boten (FounderBotBase.colonyStep) bygger bara medan `employment.gap < 0` (arbetskraftsslack).
+
+**Bot-heuristik (§10, KRÄVS för grön svit):** efter grundandet placerar boten den högst värderade matchande
+extraktorn på rikaste täckta noden inom byggbar radie → matchande förädling → uppgradering medan slack
+finns. Deterministisk (ingen engine-RNG). Gatad på `ctx.colony` → FounderBot/RivalBot bit-identiska i 0.4–0.15.
+
+**Nya tester (13):** engine/__tests__/colony.test.ts (9): colony-starts-empty, colony-gate-inert,
+extractor-yields-from-node, upgrade-raises-rate-and-radius, extraction-k-anchored, multi-hex-node-area-
+invariant, soft-labor-cap, food-import-sustains-colony. bots/__tests__/colonyBot.test.ts (4): bot-builds-
+and-earns (FounderBot seed 1–3 + RivalBot i colony-läge, netWorth > startkapital). **Handgjorda resurskartor
+injiceras via `createEngine(cfg, mapOverride)`** (som sundet/hamnar pure-findPath). Hela 0.15-sviten grön via
+gaten; **176 tester gröna** (163 + 13); typecheck + build gröna; GreedyBot 78691 orörd.
+
+**UI (mapGame/mapView):** spelbar karta `{ dynamics, distance, ports, colony, k:3 }`. City-panel: byggpalett
+(8 typer + kostnad), lista m. uppgradering + extraktion/tick, 👷 sysselsättning, tier-progress. Place-läge:
+välj typ → klicka ruta inom byggbar radie (blå ring + grön/röd hover-validitet). Byggnads-glyfer + nivå-
+punkter + bygg-ring på kartan. Verifierat i browsern (0.16, k=3-landskap, grunda→välj→palett→place-läge;
+placeringsvalidering körd — "Kan inte bygga på hav" avvisning).
+
+### Kvar (utanför 0.16 M1)
+- **M2:** nöjdhetsbyggnad (→ naturalRate-boost) + handelsbyggnad + node-storleksvarianter.
+- **M3:** terräng-beroende gröda-effektivitet (farm) + node-depletion.
+- Dedikerad node-klustringsprocess (§5): M1 återanvänder befintliga terräng-blob-kluster som ådror (karta
+  oförändrad i colony-läge → gate-inert trivialt). Samuels speltest (DoD §16) kvarstår.
+
+
 

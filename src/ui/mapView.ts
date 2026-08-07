@@ -7,11 +7,12 @@
  * lagret (+$-floats, toasts, tickande nettoförmögenhet) följer med.
  */
 
-import { MapController, profileLabel, MAP_START_CASH } from "./mapGame";
+import { MapController, profileLabel, MAP_START_CASH, COLONY_KIND_LABEL } from "./mapGame";
 import type { SitePreview } from "./mapGame";
 import { GOODS } from "../engine/types";
 import type { Good } from "../engine/types";
-import type { CityState, CityTier } from "../engine/types";
+import type { BuildingKind, CityState, CityTier } from "../engine/types";
+import { EXTRACTOR_RESOURCE, REFINER_CHAIN } from "../engine/types";
 import type { Terrain, Resource } from "../engine/map";
 import { axialToPixel, offsetToPixel, pixelToOffset, riverPaths } from "../engine/map";
 import { goodLabel, goodIcon, money } from "./game";
@@ -56,6 +57,20 @@ const RESOURCE_GLYPH: Record<Resource, string> = {
 const TIER_GLYPH: Record<CityTier, string> = { village: "🏠", town: "🏘️", city: "🏛️" };
 const TIER_NAME: Record<CityTier, string> = { village: "Village", town: "Town", city: "City" };
 
+/** Colony-byggnadsglyfer (0.16): typ-symbol som ritas på placerad hex. */
+const COLONY_GLYPH: Record<BuildingKind, string> = {
+  woodCutter: "🪓",
+  ironMiner: "⛏️",
+  quarry: "🧱",
+  farm: "🌾",
+  fishery: "🎣",
+  brewery: "🍺",
+  smelter: "🔥",
+  workshop: "🔧",
+};
+/** Ordning i byggpaletten: extraktorer först, sedan förädling. */
+const COLONY_PALETTE: BuildingKind[] = ["farm", "woodCutter", "fishery", "quarry", "ironMiner", "brewery", "smelter", "workshop"];
+
 /**
  * Marknadsfärg (0.8): en deterministisk kulör per huvudmarknad (hub-id). Hubbens
  * ring, dess submarknaders kopplingslinjer och flödespaket delar färg — så det
@@ -82,6 +97,8 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
   let timer: number | undefined;
   let foundMode = true;
   let selectedCity: string | null = null;
+  /** Colony-byggläge (0.16): vald byggnadstyp att placera vid nästa kartklick, annars null. */
+  let placeKind: BuildingKind | null = null;
   let hover: { x: number; y: number } | null = null;
   let debug = false;
   const floats: FloatMsg[] = [];
@@ -142,8 +159,8 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
         <div class="mv-legend">
           🌾 spannmål (slätt) · 🪵 timmer (skog) · ⛏ malm→verktyg (berg) · blått = hav ·
           sandig strand = kust · blå slinga = flod · grön ring = omland (skörd) ·
-          röd ring = din ensamrätt · lila = rivalen (★) · blå led = vattenrutt (billig frakt)
-        </div>
+          röd ring = din ensamrätt · lila = rivalen (★) · blå led = vattenrutt (billig frakt) ·
+          🏗 stadsläge: klicka egen stad → placera byggnader (blå ring = byggbar radie)        </div>
       </div>
       <aside class="mv-panel">
         <div id="mv-side"></div>
@@ -421,6 +438,24 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       }
     }
 
+    // Colony-byggläge (0.16): markera stadens byggbara radie + hover-rutans giltighet.
+    if (!foundMode && placeKind && selectedCity) {
+      const sel = own.find((c) => c.id === selectedCity);
+      if (sel?.pos) {
+        hexRing(sel.pos, controller.buildableRadius(selectedCity), "rgba(120,200,255,0.9)", "rgba(120,200,255,0.08)");
+        if (hover) {
+          const chk = controller.canPlaceColony(selectedCity, placeKind, hover.x, hover.y);
+          const { px, py } = hexCenter(hover);
+          hexPath(px, py, HEX);
+          ctx.fillStyle = chk.ok ? "rgba(120,220,120,0.5)" : "rgba(220,80,80,0.45)";
+          ctx.fill();
+          ctx.strokeStyle = chk.ok ? "#eaffea" : "#ffdada";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      }
+    }
+
     // Rivalens städer (0.5): lila markör med annan glyf — visuellt åtskild från egna.
     for (const c of rivals) {
       if (!c.pos) continue;
@@ -469,6 +504,38 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
 
     // Submarknadsflöden (0.8): varor på väg mellan buffert och pool i marknadsfärg.
     drawSubmarketFlows(state);
+
+    // Colony-byggnader (0.16): typ-glyfer på placerade hexar (ovanpå terräng, under paneler).
+    if (controller.colonyEnabled) drawColonyBuildings(state);
+  }
+
+  /** Ritar colony-byggnadernas glyfer på kartan (typ + nivå + ev. pågående bygge). */
+  function drawColonyBuildings(state: typeof controller.state): void {
+    for (const b of controller.colonyBuildings(state)) {
+      const { px, py } = hexCenter(b.pos);
+      ctx.beginPath();
+      ctx.arc(px, py, MARK * 0.5, 0, Math.PI * 2);
+      ctx.fillStyle = b.ownerId === "rival" ? "rgba(120,90,180,0.85)" : "rgba(30,38,52,0.85)";
+      ctx.fill();
+      ctx.font = `${Math.round(MARK * 0.9)}px sans-serif`;
+      ctx.fillText(COLONY_GLYPH[b.kind], px, py + 1);
+      if (b.buildTicksRemaining > 0) {
+        // Pågående bygge: streckad ring.
+        ctx.save();
+        ctx.strokeStyle = "rgba(255,224,138,0.95)";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.arc(px, py, MARK * 0.62, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else if (b.level > 0) {
+        // Nivå-punkter under glyfen.
+        ctx.fillStyle = "#ffe08a";
+        ctx.font = `bold ${Math.round(MARK * 0.55)}px sans-serif`;
+        ctx.fillText("•".repeat(b.level), px, py + MARK * 0.92);
+      }
+    }
   }
 
   /** Marknadsring runt en hub: signalerar "huvudmarknad" i marknadens kulör. */
@@ -717,7 +784,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       host.innerHTML = renderBuildPanel(selectedCity);
       return;
     }
-    host.innerHTML = `<p class="mv-hint">Klicka en stad för att investera i produktion, eller slå på <strong>🏗 Grunda</strong> för att grunda fler städer.</p>`;
+    host.innerHTML = `<p class="mv-hint">Klicka en stad för att ${controller.colonyEnabled ? "bygga upp den (placera extraktorer/förädling)" : "investera i produktion"}, eller slå på <strong>🏗 Grunda</strong> för att grunda fler städer.</p>`;
   }
 
   function renderFoundingCard(): string {
@@ -777,10 +844,68 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       ${renderTierProgress(city)}
       ${renderEmployment(city)}
       ${renderMarketRole(city)}
-      <p class="mv-hint">Investera där varan är knapp — utdelning på det marknaden faktiskt köper.</p>
-      <div class="bp-rows">${rows}</div>
+      ${
+        controller.colonyEnabled
+          ? renderColonySection(city)
+          : `<p class="mv-hint">Investera där varan är knapp — utdelning på det marknaden faktiskt köper.</p>
+      <div class="bp-rows">${rows}</div>`
+      }
       ${renderPortRow(city)}
     </div>`;
+  }
+
+  /**
+   * Colony-sektion i stadspanelen (0.16): lista placerade byggnader (med uppgradering) +
+   * en byggpalett (välj typ → klicka en ruta inom byggbar radie). Extraktorer visar sin
+   * extraktion/tick; sysselsättningen (👷 ovan) säger när staden är för hårt byggd.
+   */
+  function renderColonySection(city: CityState): string {
+    const col = controller.colonyConfig;
+    const builds = controller.playerColonyBuildings(city.id);
+    const R = controller.buildableRadius(city.id);
+    const list = builds.length
+      ? builds
+          .map((b) => {
+            const glyph = COLONY_GLYPH[b.kind];
+            const isExtractor = b.kind in EXTRACTOR_RESOURCE;
+            const building = b.buildTicksRemaining > 0;
+            let action: string;
+            if (building) {
+              const pct = Math.round((1 - b.buildTicksRemaining / col.buildTime) * 100);
+              action = `<div class="bp-progress"><div class="bp-fill" style="width:${pct}%"></div><span>${b.buildTicksRemaining}d</span></div>`;
+            } else if (b.level >= 3) {
+              action = `<span class="bp-max">Max ✦</span>`;
+            } else {
+              const cost = controller.colonyBuildCost(b.kind, b.level);
+              const afford = controller.cash() >= cost;
+              action = `<button class="btn ${afford ? "btn-primary" : ""} bp-btn" ${afford ? "" : "disabled"} data-cup="${b.id}">→ ${b.level + 1} · ${cost}</button>`;
+            }
+            const detail =
+              isExtractor && b.level >= 1
+                ? `<span class="mv-price">${controller.colonyOutput(b.id).toFixed(0)}/d ${glyph}</span>`
+                : b.kind in REFINER_CHAIN
+                  ? `<span class="mv-price">förädling</span>`
+                  : "";
+            return `<div class="bp-row">
+              <div class="bp-good"><span class="bp-icon">${glyph}</span>
+                <div><div class="bp-name">${COLONY_KIND_LABEL[b.kind]} <span class="bp-native">nivå ${b.level}</span></div>${detail}</div>
+              </div>
+              <div class="bp-action">${action}</div>
+            </div>`;
+          })
+          .join("")
+      : `<p class="mv-muted">Inga byggnader än — staden föds tom. Välj en typ och klicka en ruta inom byggbar radie (${R}).</p>`;
+    const palette = COLONY_PALETTE.map((kind) => {
+      const cost = controller.colonyBuildCost(kind, 0);
+      const afford = controller.cash() >= cost;
+      const sel = placeKind === kind ? " cp-sel" : "";
+      return `<button class="btn cp-btn${sel}" data-place="${kind}"${afford ? "" : " disabled"} title="${COLONY_KIND_LABEL[kind]} · ${cost} mynt">
+        <span class="cp-glyph">${COLONY_GLYPH[kind]}</span><span class="cp-cost">${cost}</span></button>`;
+    }).join("");
+    const hint = placeKind
+      ? `<p class="mv-hint">Klicka en ruta inom <strong>byggbar radie (${R})</strong> för att placera <strong>${COLONY_GLYPH[placeKind]} ${COLONY_KIND_LABEL[placeKind]}</strong>. En extraktor skördar matchande noder i sin räckvidd.</p>`
+      : `<p class="mv-hint">Bygg upp staden: extraktorer på ådror, förädling omvandlar råvaran. Uppgradera medan 👷 sysselsättningen räcker. Mat importeras via rutter.</p>`;
+    return `${hint}<div class="bp-rows">${list}</div><div class="cp-palette">${palette}</div>`;
   }
 
   /**
@@ -1143,9 +1268,21 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       }
       return;
     }
+    // Colony-byggläge: en byggnadstyp är vald → placera den vid klick (0.16).
+    if (placeKind && selectedCity) {
+      if (controller.buildColony(selectedCity, placeKind, t.x, t.y)) {
+        spawnToast(`${COLONY_GLYPH[placeKind]} ${COLONY_KIND_LABEL[placeKind]} byggd`, "good");
+        placeKind = null;
+        render();
+      } else {
+        spawnToast(controller.canPlaceColony(selectedCity, placeKind, t.x, t.y).reason || "Ogiltig placering", "bad");
+      }
+      return;
+    }
     // Väljarläge: klicka en stad för byggpanel.
     const city = controller.ownCities().find((c) => c.pos && c.pos.x === t.x && c.pos.y === t.y);
     selectedCity = city ? (selectedCity === city.id ? null : city.id) : null;
+    placeKind = null; // byta/avmarkera stad avbryter pågående placering
     render();
   });
 
@@ -1160,6 +1297,21 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     }
     if (el.closest("#mv-deselect")) {
       selectedCity = null;
+      placeKind = null;
+      render();
+      return;
+    }
+    // Colony (0.16): välj byggnadstyp att placera (toggle), eller uppgradera en byggnad.
+    const place = el.closest<HTMLElement>("[data-place]");
+    if (place && !(place as HTMLButtonElement).disabled) {
+      const kind = place.dataset.place as BuildingKind;
+      placeKind = placeKind === kind ? null : kind;
+      render();
+      return;
+    }
+    const cup = el.closest<HTMLElement>("[data-cup]");
+    if (cup && !(cup as HTMLButtonElement).disabled) {
+      controller.upgradeColony(cup.dataset.cup!);
       render();
       return;
     }
@@ -1210,7 +1362,10 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     const btn = $("mv-found");
     btn.textContent = `🏗 Grunda: ${foundMode ? "PÅ" : "AV"}`;
     btn.classList.toggle("btn-primary", foundMode);
-    if (foundMode) selectedCity = null;
+    if (foundMode) {
+      selectedCity = null;
+      placeKind = null;
+    }
     render();
   });
   $("mv-debug").addEventListener("click", () => {

@@ -769,6 +769,37 @@ body {
   color: var(--gold);
   font-weight: 600;
 }
+
+/* Colony-byggpalett (0.16): rutnät av byggnadstyper att placera. */
+.cp-palette {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin-top: 8px;
+}
+.cp-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 2px;
+  font-size: 10px;
+  line-height: 1.1;
+}
+.cp-btn .cp-glyph {
+  font-size: 16px;
+}
+.cp-btn .cp-cost {
+  opacity: 0.8;
+}
+.cp-btn.cp-sel {
+  outline: 2px solid var(--gold);
+  background: rgba(232, 177, 58, 0.18);
+}
+.cp-btn[disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
 .bp-progress {
   position: relative;
   height: 20px;

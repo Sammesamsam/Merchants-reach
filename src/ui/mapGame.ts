@@ -11,7 +11,7 @@
 import { Engine } from "../engine/engine";
 import { createMapConfig } from "../engine/config";
 import { GOODS } from "../engine/types";
-import type { Good, GameState, RouteState, BuildingState, GoodMap, SubmarketFlow } from "../engine/types";
+import type { Good, GameState, RouteState, BuildingState, BuildingKind, ColonyBuilding, GoodMap, SubmarketFlow } from "../engine/types";
 import { profileFromHinterland, hexDistance, hasWaterAccess, RESOURCE_YIELD } from "../engine/map";
 import type { GameMap } from "../engine/map";
 import { BuildingLedger } from "../telemetry/buildingLedger";
@@ -25,6 +25,18 @@ export const MAP_START_CASH = 15_000;
 
 /** AI-motståndaren (0.5 "Rivalen"): egen kassa/städer/rutter, samma regler. */
 export const RIVAL_ID = "rival";
+
+/** Svenska etiketter för colony-byggnadstyper (0.16). */
+export const COLONY_KIND_LABEL: Record<BuildingKind, string> = {
+  woodCutter: "Sågverk",
+  ironMiner: "Gruva",
+  quarry: "Stenbrott",
+  farm: "Gård",
+  fishery: "Fiskeläge",
+  brewery: "Bryggeri",
+  smelter: "Smältverk",
+  workshop: "Verkstad",
+};
 
 /** Förhandsvisning av ett grundningsläge (för UI:t innan köp). */
 export interface SitePreview {
@@ -51,7 +63,7 @@ const TREND_EPS = 0.01;
 export type Trend = "up" | "down" | "flat";
 
 export class MapController {
-  readonly config = createMapConfig(1, { dynamics: true, distance: true, ports: true, resolution: 3 });
+  readonly config = createMapConfig(1, { dynamics: true, distance: true, ports: true, colony: true, resolution: 3 });
   readonly map: GameMap;
   private engine: Engine;
   private history: { prices: Record<string, Record<Good, number>> }[] = [];
@@ -67,7 +79,7 @@ export class MapController {
   private _lastRivalEvent: string | null = null;
 
   constructor(seed = 1) {
-    this.config = createMapConfig(seed, { dynamics: true, distance: true, ports: true, resolution: 3 });
+    this.config = createMapConfig(seed, { dynamics: true, distance: true, ports: true, colony: true, resolution: 3 });
     this.config.traders = [
       { id: PLAYER_ID, startCash: MAP_START_CASH, startCity: "" },
       { id: RIVAL_ID, startCash: MAP_START_CASH, startCity: "" },
@@ -450,6 +462,89 @@ export class MapController {
       this.engine.applyAction({ type: "investBuild", cityId, good, ownerId: PLAYER_ID });
       this.pushLog({ tick: this.state.tick, kind: "invest", text: `${goodLabel(good)} i ${this.cityName(cityId)}: bygge påbörjat  −${cost}` });
     }
+  }
+
+  // ---- Kolonier (0.16) ----------------------------------------------------
+
+  /** Är colony-läget på (byggnadsdrivna städer)? */
+  get colonyEnabled(): boolean {
+    return !!this.config.colony;
+  }
+
+  /** Colony-parametrar (radier/kostnader) för UI. */
+  get colonyConfig() {
+    return this.config.colony!;
+  }
+
+  /** Spelarens placerade colony-byggnader i en stad. */
+  playerColonyBuildings(cityId: string, state = this.state): ColonyBuilding[] {
+    return state.colonyBuildings.filter((b) => b.cityId === cityId && b.ownerId === PLAYER_ID);
+  }
+
+  /** Alla colony-byggnader (för kart-rendering av glyfer). */
+  colonyBuildings(state = this.state): ColonyBuilding[] {
+    return state.colonyBuildings;
+  }
+
+  /** Stadens byggbara radie (hexringar). */
+  buildableRadius(cityId: string): number {
+    return this.engine.buildableRadius(cityId);
+  }
+
+  /** Kostnad för nästa nivå av en byggnadstyp (level=0 → bygga). */
+  colonyBuildCost(kind: BuildingKind, level: number): number {
+    return this.engine.colonyBuildCost(kind, level);
+  }
+
+  /** Rå extraktion/tick (före arbetskraft) för en byggnad — UI-avläsning. */
+  colonyOutput(id: string): number {
+    return this.engine.colonyOutputOf(id);
+  }
+
+  /**
+   * Kan en byggnad av typ `kind` placeras på (x, y)? Speglar kärnans validering (ägd stad,
+   * land, inom byggbar radie, ingen samma-typ-byggnad på hexen, råd) så UI:t kan avvisa med
+   * tydlig orsak innan action. Kärnan förblir sanningskällan (ogiltigt = no-op).
+   */
+  canPlaceColony(cityId: string, kind: BuildingKind, x: number, y: number): { ok: boolean; reason: string } {
+    const city = this.state.cities.find((c) => c.id === cityId);
+    if (!city?.pos) return { ok: false, reason: "Ingen stad vald" };
+    if (x < 0 || y < 0 || x >= this.map.width || y >= this.map.height) return { ok: false, reason: "Utanför kartan" };
+    if (this.map.tiles[y * this.map.width + x].terrain === "water") return { ok: false, reason: "Kan inte bygga på hav" };
+    if (hexDistance(x, y, city.pos.x, city.pos.y) > this.buildableRadius(cityId)) return { ok: false, reason: "Utanför byggbar radie" };
+    if (this.state.colonyBuildings.some((b) => b.kind === kind && b.pos.x === x && b.pos.y === y)) {
+      return { ok: false, reason: "Redan en sådan byggnad här" };
+    }
+    if (this.cash() < this.colonyBuildCost(kind, 0)) return { ok: false, reason: "För dyrt" };
+    return { ok: true, reason: "" };
+  }
+
+  /** Placerar en colony-byggnad. Returnerar true om kärnan accepterade. */
+  buildColony(cityId: string, kind: BuildingKind, x: number, y: number): boolean {
+    const before = this.state.colonyBuildings.length;
+    this.engine.applyAction({ type: "buildColonyBuilding", cityId, ownerId: PLAYER_ID, kind, x, y });
+    const after = this.state;
+    if (after.colonyBuildings.length <= before) return false;
+    this.pushLog({
+      tick: after.tick,
+      kind: "invest",
+      text: `${COLONY_KIND_LABEL[kind]} placerad i ${this.cityName(cityId)} (${x},${y})  −${this.colonyBuildCost(kind, 0)}`,
+    });
+    return true;
+  }
+
+  /** Uppgraderar en colony-byggnad ett steg. */
+  upgradeColony(id: string): void {
+    const b = this.state.colonyBuildings.find((x) => x.id === id && x.ownerId === PLAYER_ID);
+    if (!b || b.buildTicksRemaining > 0 || b.level >= 3) return;
+    const cost = this.colonyBuildCost(b.kind, b.level);
+    if (this.cash() < cost) return;
+    this.engine.applyAction({ type: "upgradeColonyBuilding", buildingId: id, ownerId: PLAYER_ID });
+    this.pushLog({
+      tick: this.state.tick,
+      kind: "invest",
+      text: `${COLONY_KIND_LABEL[b.kind]} i ${this.cityName(b.cityId)} → nivå ${b.level + 1}  −${cost}`,
+    });
   }
 
   // ---- Hamnar (0.13) ------------------------------------------------------

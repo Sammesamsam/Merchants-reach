@@ -2,7 +2,7 @@
  * Kärntyper för simuleringskärnan.
  * Ren data — inga DOM-beroenden, inga metoder som muterar globalt tillstånd.
  */
-import type { MapGenParams, MapSizing, Terrain } from "./map";
+import type { MapGenParams, MapSizing, Resource, Terrain } from "./map";
 import type { SeaShapeConstraints } from "./map";
 
 /**
@@ -36,6 +36,40 @@ export type GoodMap = Record<Good, number>;
  */
 export const CITY_TIERS = ["village", "town", "city"] as const;
 export type CityTier = (typeof CITY_TIERS)[number];
+
+/**
+ * Byggnadstyper i colony-läge (0.16 "Kolonierna"). En stad föds tom; spelaren placerar
+ * TYPADE byggnader. Byggnadstyp ⇒ fast mål-resurs/-förädling (ej valbar parameter):
+ * fem EXTRAKTORER (råvara ur noder i omlandet) + tre FÖRÄDLINGar (input→output). Bara
+ * aktiva bakom colony-gaten (createMapConfig(seed, { colony:true })).
+ */
+export const BUILDING_KINDS = [
+  "woodCutter", // → timber
+  "ironMiner", //  → ironOre
+  "quarry", //     → stone
+  "farm", //       → grain
+  "fishery", //    → fish
+  "brewery", //    grain   → beer
+  "smelter", //    ironOre → steel
+  "workshop", //   steel   → tools
+] as const;
+export type BuildingKind = (typeof BUILDING_KINDS)[number];
+
+/** Extraktor-kind → råvaran den utvinner ur matchande noder. Icke-extraktorer saknas. */
+export const EXTRACTOR_RESOURCE: Partial<Record<BuildingKind, Resource>> = {
+  woodCutter: "timber",
+  ironMiner: "ironOre",
+  quarry: "stone",
+  farm: "grain",
+  fishery: "fish",
+};
+
+/** Förädlings-kind → {input, output}. Icke-förädlingar saknas. */
+export const REFINER_CHAIN: Partial<Record<BuildingKind, { input: Good; output: Good }>> = {
+  brewery: { input: "grain", output: "beer" },
+  smelter: { input: "ironOre", output: "steel" },
+  workshop: { input: "steel", output: "tools" },
+};
 
 /** Förädlingssteg: omvandlar input→output i en stad med kapacitet. */
 export interface RefineryConfig {
@@ -176,6 +210,48 @@ export interface SimConfig {
    * byggtid, kapacitetstak och tier-gate per hamnstorlek. Utelämnad = inga hamnar.
    */
   ports?: PortConfig;
+
+  /**
+   * Kolonier (0.16 "Kolonierna"). Aktiv endast tillsammans med 0.7-dynamiken (samma gate
+   * som tiers/labor). Slår om `foundCity` till en BYGGNADSDRIVEN modell: staden föds tom
+   * (bara basmat), produktionen härleds varje tick ur placerade, typade byggnader (§6/§9).
+   * Utelämnad = auto-omlandsmodellen (0.4–0.15 oförändrat, gate-inert).
+   */
+  colony?: ColonyConfig;
+}
+
+/**
+ * Kolonimodell (0.16 "Kolonierna"). Städer blir BYGGDA strukturer: extraktorer skördar
+ * råvara ur noder i omlandet, förädling omvandlar den, mjuk arbetskraftsgrind (0.9) håller
+ * output ändligt, matimport (0.8-marknad) binder ihop kolonierna. Grov balans, runda tal —
+ * kalibrerade vid `k=1` (deterministiskt), spelade vid `k=3`. Radier är distansmått (× k);
+ * extraktionen är area-normaliserad (÷ skiv-cellkvot) så en åder ger samma total över `k`.
+ */
+export interface ColonyConfig {
+  /** Gratis basmat (units/tick) en grundad koloni får (grace §8) så den inte svälter direkt. */
+  baseFood: number;
+  /** Varan basmaten ges i (grain). */
+  baseFoodGood: Good;
+  /** Stadens byggbara radie (hexringar) per tier — × k. Byggnader placeras inom denna. */
+  buildableRadiusByTier: Record<CityTier, number>;
+  /** Bas-extraktionsradie ρ0 (hexringar) — × k. Radien växer med nivå via radiusFactorByLevel. */
+  extractionRadius: number;
+  /** Radie-multiplikator per nivå (sekundär uppgraderingsspak). Index = nivå − 1. */
+  radiusFactorByLevel: readonly number[];
+  /** Rate-multiplikator per nivå (primär uppgraderingsspak: mer per täckt nod-hex). Index = nivå − 1. */
+  rateFactorByLevel: readonly number[];
+  /** Byggkostnad för en EXTRAKTOR per storlek (bygg + uppgradering). Index = nivå − 1. */
+  extractorCosts: readonly [number, number, number];
+  /** Byggkostnad för en FÖRÄDLING per storlek. Index = nivå − 1. */
+  refinerCosts: readonly [number, number, number];
+  /** Byggtid (tickar) innan en ny/uppgraderad nivå träder i kraft (åtagande, ej reflex). */
+  buildTime: number;
+  /** Förädling: antal input-enheter per output-enhet. */
+  refinerInputPerOutput: number;
+  /** Förädling: output-kapacitet/tick per nivå. Index = nivå − 1. */
+  refinerCapacityByLevel: readonly [number, number, number];
+  /** Andel av absorberad extraktion som betalas ägaren (återbrukar 0.3:s utdelningsmodell). */
+  dividendShare: number;
 }
 
 /**
@@ -607,6 +683,30 @@ export interface PortState {
   buildTicksRemaining: number;
 }
 
+/**
+ * En placerad, typad colony-byggnad (0.16 "Kolonierna"). Till skillnad från BuildingState
+ * (nycklad per (stad, vara)) är denna id-nycklad → FLERA av samma typ tillåtna, var och en
+ * på en egen hex inom stadens byggbara radie. Byggnadstyp ⇒ fast mål-resurs/-förädling.
+ * Återanvänder bygg-/ägarmönstret från 0.3/0.13 (trader.cash + foundedBy, ingen ny primitiv).
+ */
+export interface ColonyBuilding {
+  /** Unik instans-id (EJ per vara). */
+  id: string;
+  cityId: string;
+  /** Handlare vars kassa byggkostnaden dras från och utdelning bokförs mot. */
+  ownerId: string;
+  /** Typ ⇒ mål-resurs (extraktor) eller input→output (förädling). */
+  kind: BuildingKind;
+  /** Placerad hex (inom stadens byggbara radie). */
+  pos: { x: number; y: number };
+  /** Effektiv nivå just nu (0 = första bygget ej klart → ingen effekt). */
+  level: number;
+  /** Nivå som byggs (== level när inget bygge pågår). */
+  pendingLevel: number;
+  /** Tickar kvar tills pendingLevel träder i kraft (0 = klar/idle). */
+  buildTicksRemaining: number;
+}
+
 /** Hela det observerbara simuleringstillståndet. */
 export interface GameState {
   tick: number;
@@ -620,6 +720,8 @@ export interface GameState {
   buildings: BuildingState[];
   /** Spelarägda hamnar (0.13). Tom utan hamnar (eller när portsRequired är av). */
   ports: PortState[];
+  /** Placerade colony-byggnader (0.16). Tom utan colony-läge. */
+  colonyBuildings: ColonyBuilding[];
   /** Pågående buffertflöden submarknad↔hub (0.8). Tom utan aktiva submarknader. */
   submarketFlows: SubmarketFlow[];
 }
@@ -657,6 +759,10 @@ export type Action =
   // dras direkt; effekten (sjötraversering / högre kapacitet) träder i kraft efter byggtid.
   | { type: "buildPort"; cityId: string; ownerId: string }
   | { type: "upgradePort"; cityId: string; ownerId: string }
+  // Colony-byggnad (0.16): placera en typad byggnad på en hex inom stadens byggbara radie /
+  // uppgradera en. Kostnaden dras direkt; effekten (extraktion/förädling) efter byggtiden.
+  | { type: "buildColonyBuilding"; cityId: string; ownerId: string; kind: BuildingKind; x: number; y: number }
+  | { type: "upgradeColonyBuilding"; buildingId: string; ownerId: string }
   // Stadsgrundande (0.4): grunda en ny stad på kartan på (x, y). Validerar
   // kostnad/räckvidd/ensamrätt/terräng; produktionsprofil fås ur omlandet.
   | { type: "foundCity"; ownerId: string; x: number; y: number }

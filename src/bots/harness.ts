@@ -1,5 +1,6 @@
 import { createEngine } from "../engine/engine";
 import { GOODS } from "../engine/types";
+import { REFINER_CHAIN } from "../engine/types";
 import type { GameState, SimConfig } from "../engine/types";
 import { resolveMap } from "../engine/map";
 import type { Bot, BotContext, CityRules } from "./types";
@@ -44,6 +45,7 @@ export function buildBotContext(config: SimConfig, traderId: string): BotContext
     cityRules,
     map: resolveMap(config) ?? undefined,
     founding: config.founding,
+    colony: config.colony,
   };
 }
 
@@ -110,6 +112,7 @@ export function runBotSim(
     const costs = config.investment.costs[b.good];
     for (let i = 0; i < bookLevels; i++) buildingValue += costs[i];
   }
+  buildingValue += colonyBuildingValue(config, final, traderId);
 
   return {
     finalCash: me.cash,
@@ -218,9 +221,28 @@ function evaluateTrader(
     const costs = config.investment.costs[b.good];
     for (let i = 0; i < bookLevels; i++) buildingValue += costs[i];
   }
+  buildingValue += colonyBuildingValue(config, final, traderId);
 
   return {
     finalCash: me.cash,
     netWorth: me.cash + cargoValue + inTransitValue + buildingValue,
   };
+}
+
+/**
+ * Bokvärde för en handlares colony-byggnader (0.16): summan av kostnaderna för uppnådda/
+ * pågående nivåer (extraktor/förädling), som produktionsbyggnaderna. Kapitalet är bundet,
+ * inte förlorat → räknas in i netWorth så en byggande koloni-bot inte ser ut att gå back.
+ */
+function colonyBuildingValue(config: SimConfig, final: GameState, traderId: string): number {
+  const col = config.colony;
+  if (!col) return 0;
+  let value = 0;
+  for (const b of final.colonyBuildings) {
+    if (b.ownerId !== traderId) continue;
+    const costs = b.kind in REFINER_CHAIN ? col.refinerCosts : col.extractorCosts;
+    const bookLevels = Math.max(b.level, b.pendingLevel);
+    for (let i = 0; i < bookLevels; i++) value += costs[Math.min(costs.length - 1, i)];
+  }
+  return value;
 }

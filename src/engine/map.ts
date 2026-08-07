@@ -53,6 +53,12 @@ export interface GameMap {
   width: number;
   height: number;
   tiles: Tile[];
+  /**
+   * Upplösning (0.15 "Landskapet"): antal celldelningar per hexkant (`k`). Utelämnad/1 =
+   * "som förut". Bärs på kartan så de rena skalningsfunktionerna (profileFromHinterland,
+   * detourRatio) självjusterar utan att tråda `k` genom varje anrop. k=1 → ingen effekt.
+   */
+  resolution?: number;
 }
 
 /** Parametrar för kartgenerering (procedurgenererad från seed). */
@@ -75,6 +81,12 @@ export interface MapGenParams {
    * (SE-Asien-arketyp, §12). Sea-arketypen körs bara i distansfrakt-läget (gatad).
    */
   archetype?: "classic" | "seAsia";
+  /**
+   * Upplösning (0.15 "Landskapet", `k`). Utelämnad/1 = "som förut". k>1 → generatorn sår
+   * lika många terräng-/resurskluster i YTA (areaScale/bumps normaliseras med total/k²) och
+   * märker kartan med `resolution` så omlands-/grafmått självjusterar. Ekonomiskt inert vid k=1.
+   */
+  resolution?: number;
 }
 
 /** Rikedomsband (yield-multiplikator). Berg = rika, stora noder; skog/gräsland = magra
@@ -481,12 +493,15 @@ function growBlob(
  * plus en kantavtoning som drar ner höjden mot kartkanten → hav samlas vid kanterna
  * och naturliga öar/kustlinjer uppstår.
  */
-function buildElevation(map: { width: number; height: number }, rng: Rng): number[] {
+function buildElevation(map: { width: number; height: number }, rng: Rng, resolution = 1): number[] {
   const { width, height } = map;
   const total = width * height;
   const elev = new Array<number>(total).fill(0);
-  // Antal bulor skalar med ytan; radie i hex-avstånd.
-  const bumps = Math.max(6, Math.floor(total / 120));
+  // Antal bulor skalar med ytan; radie i hex-avstånd. Ytnormalisering (0.15): dela med k²
+  // så ANTALET bulor räknas ur den verkliga ytan (total/k²) — annars krymper landformerna
+  // i yta när upplösningen höjs. k=1 → total/120 exakt som förut.
+  const k2 = resolution * resolution;
+  const bumps = Math.max(6, Math.floor(total / (120 * k2)));
   const centers: { q: number; r: number; amp: number; rad: number }[] = [];
   for (let b = 0; b < bumps; b++) {
     centers.push({
@@ -618,12 +633,13 @@ function markIslands(map: { width: number; height: number }, water: boolean[]): 
  */
 export function generateMap(seed: number, params: MapGenParams): GameMap {
   const { width, height, waterFraction, forestFraction, hillsFraction, mountainFraction, resourceDensity } = params;
+  const resolution = params.resolution ?? 1;
   const rng = new Rng(seed);
   const map = { width, height };
   const total = width * height;
 
   // 1. Höjd + hav.
-  const elev = buildElevation(map, rng);
+  const elev = buildElevation(map, rng, resolution);
   const seaLevel = seaLevelForFraction(elev, waterFraction);
   const water: boolean[] = new Array(total);
   for (let i = 0; i < total; i++) water[i] = elev[i] <= seaLevel;
@@ -673,8 +689,10 @@ export function generateMap(seed: number, params: MapGenParams): GameMap {
   };
   // Berg först, sedan kullar (fristående), sedan skog (skog vinner överlapp → mer timmer).
   // Blob-ANTALET skalar med kartytan (~1 uppsättning per 1500 hexar) så större kartor
-  // får FLER kluster, inte bara större — resurstätheten känns lika (§5).
-  const areaScale = Math.max(1, Math.round(total / 1500));
+  // får FLER kluster, inte bara större — resurstätheten känns lika (§5). Ytnormalisering
+  // (0.15): dela med k² så antalet räknas ur den verkliga ytan (total/k²) — annars krymper
+  // klustren i yta när upplösningen höjs. k=1 → total/1500 exakt som förut.
+  const areaScale = Math.max(1, Math.round(total / (1500 * resolution * resolution)));
   seedBlobs("mountain", mountainFraction, 4 * areaScale);
   seedBlobs("hills", hillsFraction, 4 * areaScale);
   seedBlobs("forest", forestFraction, 5 * areaScale);
@@ -704,7 +722,7 @@ export function generateMap(seed: number, params: MapGenParams): GameMap {
       island: island[i],
     };
   }
-  return { width, height, tiles };
+  return { width, height, tiles, resolution };
 }
 
 /**
@@ -739,6 +757,22 @@ export function profileFromHinterland(map: GameMap, q: number, r: number, harves
         profile[g] = (profile[g] ?? 0) + (bundle[g] ?? 0) * tile.richness;
       }
     }
+  }
+  // Ytnormalisering (0.15 "Landskapet", primära k²-fällan): skörderadien är × k → fler
+  // celler → fler noder. Dela den råa summan så stadens aggregerade omlandsvärde (och därmed
+  // produktion/tier-tempo) är OFÖRÄNDRAT vid högre upplösning. NB: en hex-skiva med
+  // cell-radie R rymmer A(R)=3R²+3R+1 celler — som INTE är exakt k² gånger fler än basradien
+  // (t.ex. R=9 ger 271, inte 9×37=333). Ren ÷k² överkorrigerar därför ~19 %. Vi delar i stället
+  // med den EXAKTA skiv-cellkvoten A(R)/A(R₀) (R₀ = R/k = basradien) → aggregatet blir exakt
+  // oförändrat. Förankrat: k=1 → R₀=R → faktor 1 (bit-identiskt). Löser spec §9 (normalisering).
+  // scoreSites ärver normaliseringen via detta anrop.
+  const k = map.resolution ?? 1;
+  if (k !== 1) {
+    const cellsAtR = 3 * R * R + 3 * R + 1;
+    const r0 = R / k;
+    const cellsAtR0 = 3 * r0 * r0 + 3 * r0 + 1;
+    const factor = cellsAtR0 / cellsAtR;
+    for (const g of Object.keys(profile) as Good[]) profile[g] = (profile[g] ?? 0) * factor;
   }
   return profile;
 }
@@ -904,8 +938,12 @@ export function detourRatio(map: GameMap): number {
   const { width, height } = map;
   const total = width * height;
   // Stora öar (topp 6 landmassor ≥ 80 celler) → kandidater för ett sund emellan.
+  // Ytnormalisering (0.15): cellgränsen skalar × k² (80·k²) så "stor ö" mäts i verklig
+  // yta, inte cellantal — annars räknas småöar som stora vid högre upplösning. k=1 → 80.
+  const k = map.resolution ?? 1;
+  const minLargeCells = 80 * k * k;
   const comps = landmassComponents(map)
-    .filter((c) => c.length >= 80)
+    .filter((c) => c.length >= minLargeCells)
     .slice(0, 6);
   if (comps.length < 2) return 1;
   const rings = comps.map((c) => waterRing(map, c));
@@ -1097,6 +1135,7 @@ function smoothCoast(map: { width: number; height: number }, water: boolean[], p
  */
 export function generateSeaMap(seed: number, params: MapGenParams): GameMap {
   const { width, height, waterFraction, forestFraction, hillsFraction, mountainFraction, resourceDensity } = params;
+  const resolution = params.resolution ?? 1;
   const rng = new Rng(seed);
   const map = { width, height };
   const total = width * height;
@@ -1150,7 +1189,7 @@ export function generateSeaMap(seed: number, params: MapGenParams): GameMap {
     const per = Math.max(1, Math.floor(cells / blobCount));
     for (let b = 0; b < blobCount; b++) growBlob(terrain, water, map, rng, kind, per);
   };
-  const areaScale = Math.max(1, Math.round(total / 1500));
+  const areaScale = Math.max(1, Math.round(total / (1500 * resolution * resolution)));
   seedBlobs("mountain", mountainFraction, 4 * areaScale);
   seedBlobs("hills", hillsFraction, 4 * areaScale);
   seedBlobs("forest", forestFraction, 5 * areaScale);
@@ -1170,7 +1209,7 @@ export function generateSeaMap(seed: number, params: MapGenParams): GameMap {
     }
     tiles[i] = { terrain: t, resource, richness, elevation: elev[i], coast: coast[i], river: river[i], island: island[i] };
   }
-  return { width, height, tiles };
+  return { width, height, tiles, resolution };
 }
 
 // ---- Storleksformel + garanterade startlägen (§12 punkt 4) -----------------
@@ -1305,8 +1344,19 @@ export function generateBalancedMap(
 export function resolveMap(config: SimConfig): GameMap | null {
   if (!config.map) return null;
   const params: MapGenParams = { ...config.map };
+  // Upplösning (0.15 "Landskapet"): materialisera kartan på EN plats. k>1 → fler celler per
+  // ytenhet. Fast karta (utan mapSizing): skala width/height × k. Med mapSizing skalas ytan
+  // via baseArea/perPlayerArea × k² (i createMapConfig) → mapSizeForPlayers ger dimensioner × k.
+  const k = Math.max(1, Math.floor(config.mapResolution ?? 1));
+  params.resolution = k;
   const sizing = config.mapSizing;
-  if (!sizing) return generateMap(config.seed, params);
+  if (!sizing) {
+    if (k !== 1) {
+      params.width *= k;
+      params.height *= k;
+    }
+    return generateMap(config.seed, params);
+  }
   const players = Math.max(1, config.traders.length);
   const size = mapSizeForPlayers(sizing, players);
   params.width = size.width;

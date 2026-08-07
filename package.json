@@ -30,7 +30,8 @@
     "test:contested-locations": "vitest run contested",
     "scenario": "tsx src/scenario/runner.ts",
     "tune": "tsx src/bots/tune.ts",
-    "analyze": "tsx src/telemetry/analyze.ts"
+    "analyze": "tsx src/telemetry/analyze.ts",
+    "baseline": "tsx src/scenario/resolutionBaseline.ts"
   },
   "devDependencies": {
     "@types/node": "^26.1.0",

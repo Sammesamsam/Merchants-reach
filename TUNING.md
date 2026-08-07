@@ -677,6 +677,80 @@ låg-värda kustlägen och kraschade `geography` seed 2 — knivsegg, behållen 
   förädlingsinputs pegar identiskt i alla städer och hör inte till den klassiska marknaden.
 - `contested` `siteValue`: använder `valueOf`-modellen (speglar boten, som kommentaren lovar).
 - `kartan` H4 `firstDeliveryTime`: fraktar `grain` (konsumerad → äkta spread) i stället för
+
+## 0.15 "Landskapet" — upplösningsratt `k` (Steg 1: skalning, BYGGD)
+
+**Kärna:** `mapResolution` (`k`) i `SimConfig`, default 1 = "exakt som idag" (bit-identiskt).
+`createMapConfig(seed, { resolution: k })` sätter `config.mapResolution = k` och skalar hela
+katalogen så en `k²`-finare karta beter sig **ekonomiskt identiskt**. `k` bärs på `GameMap`
+(`resolution`) → de rena funktionerna (`profileFromHinterland`, `detourRatio`) självjusterar.
+Endast den spelbara kartan (senare) + invariant-testerna sätter `k>1`. GreedyBot 78691 (kartlös)
++ classic-läget orörda.
+
+### Skalningskatalogen (spec §3-4) — före/efter vid `k = 3`
+
+| Fält | Kategori | k=1 | k=3 | Var |
+|---|---|---|---|---|
+| `founding.rangeRadius` | avstånd × k | 12 | 36 | `config.ts applyResolution` |
+| `founding.exclusionRadius` | avstånd × k | 5 | 15 | do. |
+| `founding.startExclusionRadius` | avstånd × k | 8 | 24 | do. |
+| `founding.harvestRadius` | avstånd × k | 3 | 9 | do. |
+| `freight.terrainStepCost.water` | per-steg ÷ k | 1 | 0.333 | do. |
+| `freight.terrainStepCost.{plain,forest,hills,mountain}` | per-steg ÷ k | 2/3/3/6 | 0.667/1/1/2 | do. |
+| `freight.terrainStepTime.*` | per-steg ÷ k | 1/1/2/2/3 | ÷3 | do. |
+| `mapSizing.baseArea` (distance) | yta × k² | 9000 | 81000 | do. |
+| `mapSizing.perPlayerArea` | yta × k² | 480 | 4320 | do. |
+| `seaShape.largeLandmassMinCells` | yta × k² | 150 | 1350 | do. |
+| `seaShape.coastFractionMin/Max` | kvot ÷ k | 0.2 / 0.55 | 0.067 / 0.183 | do. |
+| `areaScale = round(total/1500)` | yta-normaliserad | `total/1500` | `total/(1500·k²)` | `map.ts generateMap/SeaMap` |
+| `bumps = floor(total/120)` | yta-normaliserad | `total/120` | `total/(120·k²)` | `map.ts buildElevation` |
+| `detourRatio` "stor ö" ≥ 80 | yta × k² | 80 | 720 | `map.ts detourRatio` (via `map.resolution`) |
+
+**Skalar medvetet INTE:** `map.resourceDensity` (0.5 = per-cell-sannolikhet, × k² → >1 ogiltig),
+`freight.fixedFee` (30), `routing.activationFee` (100), `routing.marginThreshold` (10),
+`founding.cost` (5000) — alla per-resa/per-transaktion i pengar. Tidskonstanter
+(`surplusWindow` 300, `buildTime` 20) k-invarianta by design (håller så länge per-steg-*tiden* ÷ k).
+`minLargeIslandRoughness` (8) skalinvariant (`perim/√area`).
+
+### Omlands-normaliseringen (spec §9 löst — skiv-cellkvot, inte ren ÷k²)
+
+`profileFromHinterland` delar den råa omlandssumman med den **exakta hex-skiv-cellkvoten**
+`A(R)/A(R₀)` (`A(n)=3n²+3n+1`, `R₀ = R/k`), INTE med `k²`. En skiva med cell-radie 9 rymmer
+271 celler — inte `9×37=333` → ren ÷k² överkorrigerar ~19 % (mätt: k=3-produktion 0.81× utan
+detta). Skiv-cellkvoten gör aggregatet **exakt** oförändrat och är förankrat (k=1 → `A(R)/A(R)=1`
+→ bit-identiskt). `scoreSites` ärver via samma anrop.
+
+### Baslinje (`npm run baseline`, `resolutionBaseline.ts`, 800 tickar, FounderBot 15k, seeds 1-5)
+
+| k | cells | gen ms (medel) | sim ms/800t (medel) | grundade | netWorth (medel) |
+|---|---|---|---|---|---|
+| 1 | 9 520 | ~41 | ~92 | 2.0 | 76 519 |
+| 3 | 85 261 | ~1 630 | ~3 550 | 2.0 | 21 771 |
+
+**Grundningstempot är k-invariant** (2 städer i båda — kostnad i pengar, oskalad). netWorth-
+divergensen (k=3 lägre, seed 1-2 → exakt 2000 = enbart restkassa) är **arkipelag-/hamnbrus**:
+den finare kartan separerar städerna mer med hav, och `FounderBot` saknar hamn-byggheuristik
+(känt "kvar"-läge från 0.13) → rutten blockeras → ingen handel. **Inte** en skalningsbugg —
+skalningsmatematiken (frakt per verklig sträcka, omland aggregerat) är invariant, bevisat av
+`test:resolution-invariant-freight` + `test:hinterland-density` på isolerade fall.
+
+### Tester (`src/engine/__tests__/resolution.test.ts`, 5 st)
+
+- `test:resolution-k1-identical` — k=1 (utelämnad ≡ resolution:1) ger bit-identisk karta cellvis.
+- `test:catalog-scaling` — k=3 skalar varje katalogpost (× k / ÷ k / × k²) korrekt; per-resa-pengar orörda.
+- `test:resolution-invariant-freight` (H0) — 10 verkliga steg kostar/tar lika lång tid vid k=1 (10 celler) och k=3 (30 celler à ⅓).
+- `test:hinterland-density` — medel-omlandsvärde per läge k=3/k=1 ∈ [0.85, 1.15] (utan normalisering ~7×).
+- `test:resolution-invariant-founding` — FounderBot på klassisk landkarta: grundar ±1 och total pop × 0.4-2.5 vid k=1 vs k=3.
+
+### Kvar (Steg 2, EJ byggt — spec §5/§8)
+
+Organisk generering + mjuk rendering: fler brusoktaver, **slingrande floder** (spåra
+`downstream`; `test:rivers-meander`), resurskluster lika i yta, mjuk rendering utan synliga
+cellkanter + togglebart rutnät, `test:coastline-flikighet`/`test:terrain-coherence`. **Prestanda**
+(§8): k=3 = ~85k celler, gen ~1.6 s + rendering av 9× hexar → kräver optimering INNAN den spelbara
+kartan (`mapGame.ts`) flippas till k=3 (behålls k=1 tills Steg 2). Startvärde `k` (2 vs 3) avgörs då.
+Arkipelag-brus (netWorth ovan) tunas med kart-kvalitet + ev. hamn-byggheuristik i `FounderBot`.
+
   `tools`, och TVINGAR leverans varje tick → mäter TRANSPORTTIDEN (land = full, vatten =
   `round(travelTime × 0.5)`) oberoende av varans marginal. Vatten-dominanströskeln 0.5 → 0.45
   (större karta kan splittra havet i två stora hav).

@@ -130,6 +130,14 @@ export interface SimConfig {
   traders: TraderConfig[];
   /** Kartgenerering (0.4). Utelämnad = kartlöst "classic mode" (bakåtkompat). */
   map?: MapGenParams;
+  /**
+   * Kartupplösning (0.15 "Landskapet"): hur många gånger hexens kantlängd delas. `k=1`
+   * (utelämnad) = "exakt som idag" (bit-identiska kartor). `k>1` ger ~k² fler celler per
+   * ytenhet → ett landskap i st.f. ett bräde. Ekonomin är OFÖRÄNDRAD: radier/ytor/per-
+   * steg-kostnader skalas (× k / × k² / ÷ k) så samma verkliga sträcka och samma omlands-
+   * värde faller ut. Sätts bara av den spelbara kartan + invariant-testerna (heltal ≥ 1).
+   */
+  mapResolution?: number;
   /** Storleksformel + garanterade startlägen (0.6). Utelämnad = fast kartstorlek. */
   mapSizing?: MapSizing;
   /**

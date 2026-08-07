@@ -6,6 +6,6 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["src/bots/tune.ts", "src/scenario/runner.ts", "src/telemetry/analyze.ts"],
+  "include": ["src/bots/tune.ts", "src/scenario/runner.ts", "src/telemetry/analyze.ts", "src/scenario/resolutionBaseline.ts"],
   "exclude": []
 }

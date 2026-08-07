@@ -1,4 +1,5 @@
 import type { GoodMap, SimConfig } from "./types";
+import type { Terrain } from "./map";
 
 /**
  * Standardkonfiguration för prototypen — 3 städer, 4 varor, 2 förädlingskedjor.
@@ -184,7 +185,7 @@ export function createDefaultConfig(seed = 1): SimConfig {
  */
 export function createMapConfig(
   seed = 1,
-  opts: { sizing?: boolean; dynamics?: boolean; distance?: boolean; ports?: boolean } = {},
+  opts: { sizing?: boolean; dynamics?: boolean; distance?: boolean; ports?: boolean; resolution?: number } = {},
 ): SimConfig {
   const config = createDefaultConfig(seed);
   config.cities = []; // tom karta — allt grundas via foundCity
@@ -356,5 +357,59 @@ export function createMapConfig(
     participation: 0.7,
     glutFloor: 0.5,
   };
+  applyResolution(config, opts.resolution);
   return config;
+}
+
+/**
+ * Upplösningsratt (0.15 "Landskapet"): skalar hela katalogen (spec §3-4) så en finkornigare
+ * karta beter sig ekonomiskt IDENTISKT. Förankrat: `k = 1` (default) → ingen operation alls
+ * (bit-identiskt). Tre kategorier:
+ *   - Avstånd/radier  → × k   (samma verkliga sträcka = fler, mindre rutor)
+ *   - Per-steg-kostnad → ÷ k   (samma resa går över k× fler rutor)
+ *   - Ytbaserade      → × k²  (en yta har k² fler rutor)
+ * resourceDensity (per-cell-sannolikhet), fixedFee/activationFee/marginThreshold (per-resa-
+ * pengar) och tidskonstanter (surplusWindow/buildTime) skalar medvetet INTE. profileFromHinterland
+ * (× 1/k²) och detourRatio (80 × k²) självjusterar via kartans `resolution`-märkning (map.ts).
+ */
+function applyResolution(config: SimConfig, resolution?: number): void {
+  const k = Math.max(1, Math.floor(resolution ?? 1));
+  config.mapResolution = k;
+  if (k === 1) return; // förankring: k=1 = exakt som förut
+  const k2 = k * k;
+  // Avstånd/radier → × k (mätta i hexsteg; hexDistance/neighbors/BFS auto-skalar med cellantalet).
+  if (config.founding) {
+    config.founding.rangeRadius *= k;
+    config.founding.exclusionRadius *= k;
+    if (config.founding.startExclusionRadius !== undefined) config.founding.startExclusionRadius *= k;
+    config.founding.harvestRadius *= k;
+  }
+  // Per-steg-kostnader → ÷ k (enda äkta per-steg-storheterna; bara i distansläget via findPath).
+  if (config.freight.terrainStepCost) config.freight.terrainStepCost = scaleTerrain(config.freight.terrainStepCost, 1 / k);
+  if (config.freight.terrainStepTime) config.freight.terrainStepTime = scaleTerrain(config.freight.terrainStepTime, 1 / k);
+  // Ytbaserade → × k² (räknar celler i ett område).
+  if (config.mapSizing) {
+    config.mapSizing = {
+      ...config.mapSizing,
+      baseArea: config.mapSizing.baseArea * k2,
+      perPlayerArea: config.mapSizing.perPlayerArea * k2,
+    };
+  }
+  if (config.seaShape) {
+    config.seaShape = {
+      ...config.seaShape,
+      // largeLandmassMinCells = yta → × k². coastFraction = 1D/2D-kvot → ÷ k (kustlinje ∝ k,
+      // land ∝ k² ⇒ andelen ~1/k). roughness (perim/√area) är skalinvariant → minLargeIslandRoughness orörd.
+      largeLandmassMinCells: config.seaShape.largeLandmassMinCells * k2,
+      coastFractionMin: config.seaShape.coastFractionMin / k,
+      coastFractionMax: config.seaShape.coastFractionMax / k,
+    };
+  }
+}
+
+/** Skalar en per-terräng-tabell med en faktor (bevarar alla nycklar). */
+function scaleTerrain(m: Record<Terrain, number>, factor: number): Record<Terrain, number> {
+  const out = {} as Record<Terrain, number>;
+  for (const key of Object.keys(m) as Terrain[]) out[key] = m[key] * factor;
+  return out;
 }

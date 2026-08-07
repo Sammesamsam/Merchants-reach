@@ -20,5 +20,5 @@
     "types": ["vitest/globals"]
   },
   "include": ["src"],
-  "exclude": ["src/bots/tune.ts", "src/scenario/runner.ts", "src/telemetry/analyze.ts"]
+  "exclude": ["src/bots/tune.ts", "src/scenario/runner.ts", "src/telemetry/analyze.ts", "src/scenario/resolutionBaseline.ts"]
 }

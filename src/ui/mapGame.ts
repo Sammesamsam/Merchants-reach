@@ -51,7 +51,7 @@ const TREND_EPS = 0.01;
 export type Trend = "up" | "down" | "flat";
 
 export class MapController {
-  readonly config = createMapConfig(1, { dynamics: true, distance: true, ports: true });
+  readonly config = createMapConfig(1, { dynamics: true, distance: true, ports: true, resolution: 3 });
   readonly map: GameMap;
   private engine: Engine;
   private history: { prices: Record<string, Record<Good, number>> }[] = [];
@@ -67,7 +67,7 @@ export class MapController {
   private _lastRivalEvent: string | null = null;
 
   constructor(seed = 1) {
-    this.config = createMapConfig(seed, { dynamics: true, distance: true, ports: true });
+    this.config = createMapConfig(seed, { dynamics: true, distance: true, ports: true, resolution: 3 });
     this.config.traders = [
       { id: PLAYER_ID, startCash: MAP_START_CASH, startCity: "" },
       { id: RIVAL_ID, startCash: MAP_START_CASH, startCity: "" },

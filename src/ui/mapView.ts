@@ -13,15 +13,27 @@ import { GOODS } from "../engine/types";
 import type { Good } from "../engine/types";
 import type { CityState, CityTier } from "../engine/types";
 import type { Terrain, Resource } from "../engine/map";
-import { axialToPixel, offsetToPixel, pixelToOffset } from "../engine/map";
+import { axialToPixel, offsetToPixel, pixelToOffset, riverPaths } from "../engine/map";
 import { goodLabel, goodIcon, money } from "./game";
 import type { LedgerEvent } from "../telemetry/buildingLedger";
 
-// Hex-rendering (0.6): pointy-top hexar i axial-koordinater. HEX = omkretsradie
-// (centrum→hörn). Grannavstånd (centrum→centrum) = √3·HEX i alla sex riktningar.
-const HEX = 11;
+// Hex-rendering (0.6): pointy-top hexar i offset-koordinater. BASE_HEX = omkretsradie
+// (centrum→hörn) vid upplösning k=1. Den FAKTISKA cellstorleken HEX = BASE_HEX / k (0.15
+// Steg 2) → den finkorniga kartan (k=3) får ~3× mindre celler men samma totala kartstorlek
+// i pixlar. Stads-/markörstorleken (MARK) har ett golv så städer syns vid alla k.
+const BASE_HEX = 11;
 const SQRT3 = Math.sqrt(3);
-const MARGIN = HEX * 2;
+
+/** Terrängfärger som RGB-tripplar (0.15 Steg 2): tillåter seedad ljushets-jitter + kust-blend. */
+const TERRAIN_RGB: Record<Terrain, [number, number, number]> = {
+  water: [39, 80, 107],
+  plain: [169, 189, 99],
+  forest: [63, 111, 51],
+  hills: [154, 157, 90],
+  mountain: [138, 135, 146],
+};
+/** Sandton för mjuk strand (kustceller blandas mot denna). */
+const SAND: [number, number, number] = [222, 205, 150];
 
 const TERRAIN_COLOR: Record<Terrain, string> = {
   water: "#27506b",
@@ -78,6 +90,16 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
   let shownNetWorth = targetNetWorth;
   const dividendAccum = new Map<string, number>();
 
+  // Upplösningsmedveten rendering (0.15 "Landskapet" Steg 2). HEX krymper med kartans k så
+  // den finkorniga kartan ryms i samma pixelyta; MARGIN är en k-oberoende ram; MARK (stads-/
+  // markörstorlek) har ett golv (9 px) så städer/etiketter syns även vid k=3. Vid k=1 är
+  // MARK === HEX === BASE_HEX → oförändrad rendering. Upplösningen är fast för kartläget.
+  const RES = controller.map.resolution ?? 1;
+  const HEX = BASE_HEX / RES;
+  const MARGIN = BASE_HEX * 2;
+  const MARK = Math.max(HEX, 9);
+  let showGrid = false;
+
   root.innerHTML = `
     <div class="mv-toolbar">
       <div class="mv-seed">
@@ -101,6 +123,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       </div>
       <div class="mv-modes">
         <button class="btn btn-primary" id="mv-found">🏗 Grunda: PÅ</button>
+        <button class="btn" id="mv-grid">▦ Rutnät</button>
         <button class="btn" id="mv-debug">🐛 Debug</button>
       </div>
     </div>
@@ -117,8 +140,8 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
         </div>
         <div class="mv-rival-event" id="mv-rival-event"></div>
         <div class="mv-legend">
-          🌾 spannmål (slätt) · 🪵 timmer (skog) · ⛏ malm→verktyg (berg) · blå hex = hav ·
-          sandig kant = kust · blå ådra = flod · grön ring = omland (skörd) ·
+          🌾 spannmål (slätt) · 🪵 timmer (skog) · ⛏ malm→verktyg (berg) · blått = hav ·
+          sandig strand = kust · blå slinga = flod · grön ring = omland (skörd) ·
           röd ring = din ensamrätt · lila = rivalen (★) · blå led = vattenrutt (billig frakt)
         </div>
       </div>
@@ -142,6 +165,18 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
   const ctx = canvas.getContext("2d")!;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
+
+  // Statiskt terränglager (0.15 Steg 2, prestanda): terräng/kust/floder/resurser ändras
+  // ALDRIG under spel → rendera EN gång till en offscreen-canvas och blitta (drawImage) per
+  // frame. Utan detta ritas ~85k hexpolygoner varje tick vid k=3 → oanvändbart. Görs "smutsig"
+  // (staticDirty) vid ny karta eller rutnäts-toggle → renderas om vid nästa drawMap.
+  const off = document.createElement("canvas");
+  off.width = canvas.width;
+  off.height = canvas.height;
+  const offctx = off.getContext("2d")!;
+  offctx.textAlign = "center";
+  offctx.textBaseline = "middle";
+  let staticDirty = true;
 
   function $(id: string): HTMLElement {
     return root.querySelector<HTMLElement>(`#${id}`)!;
@@ -222,47 +257,129 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     return hexCenter(pos);
   }
 
-  // Ritar en pointy-top-hex (spets upp/ner, plana sidor vänster/höger) vid (px, py).
-  function hexPath(px: number, py: number, radius: number): void {
-    ctx.beginPath();
+  // Ritar en pointy-top-hex (spets upp/ner, plana sidor vänster/höger) vid (px, py) på en
+  // given canvas-kontext (delas av det statiska lagret och det dynamiska överlägget).
+  function hexPathOn(c: CanvasRenderingContext2D, px: number, py: number, radius: number): void {
+    c.beginPath();
     for (let i = 0; i < 6; i++) {
       const ang = (Math.PI / 180) * (60 * i - 90);
       const vx = px + radius * Math.cos(ang);
       const vy = py + radius * Math.sin(ang);
-      if (i === 0) ctx.moveTo(vx, vy);
-      else ctx.lineTo(vx, vy);
+      if (i === 0) c.moveTo(vx, vy);
+      else c.lineTo(vx, vy);
     }
-    ctx.closePath();
+    c.closePath();
+  }
+  function hexPath(px: number, py: number, radius: number): void {
+    hexPathOn(ctx, px, py, radius);
   }
 
-  function drawMap(): void {
+  // Deterministisk cell-hash (0.15 Steg 2, seedad dekor-jitter) → 0..1. Samma cell ger samma
+  // värde varje render → texturen är stabil, inte flimrig, och "stämplas" inte likformigt.
+  function cellHash(x: number, y: number): number {
+    let h = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663)) >>> 0;
+    h = (h ^ (h >>> 13)) >>> 0;
+    return (h % 1000) / 1000;
+  }
+  const clamp255 = (v: number): number => (v < 0 ? 0 : v > 255 ? 255 : Math.round(v));
+  const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
+  const JITTER = 11; // ± ljushet per cell (dekor-jitter)
+
+  /**
+   * Statiskt terränglager (0.15 Steg 2): renderar kartan som ett LANDSKAP, inte ett bräde.
+   *   - hav som slät bakgrund; land som lätt förstorade hexar (sömlöst, inga cellkanter),
+   *   - seedad ljushets-jitter per cell → organisk textur (inget ser stämplat ut),
+   *   - kustceller blandas mot sand → mjuk strand utan hex-kontur,
+   *   - floder som SLINGRANDE kurvor (riverPaths, källa→mynning), inte per-hex-ådror,
+   *   - resursglyfer, samt ett TOGGLEBART rutnät (dev). Ritas EN gång (offscreen).
+   */
+  function renderStaticLayer(octx: CanvasRenderingContext2D): void {
     const map = controller.map;
-    // Terräng — en hexpolygon per hex.
+    octx.clearRect(0, 0, off.width, off.height);
+    // 1. Hav som slät bakgrund (öar/sund tecknas av landet ovanpå → inga hav-hexkanter).
+    octx.fillStyle = TERRAIN_COLOR.water;
+    octx.fillRect(0, 0, off.width, off.height);
+    // 2. Land: lätt förstorade hexar (× 1.03 → sömlös tegling) med seedad ljushets-jitter;
+    //    kustceller dras mot sand för en mjuk strandbård.
     for (let y = 0; y < map.height; y++) {
       for (let x = 0; x < map.width; x++) {
         const t = map.tiles[y * map.width + x];
+        if (t.terrain === "water") continue;
         const { px, py } = hexCenter({ x, y });
-        hexPath(px, py, HEX);
-        ctx.fillStyle = TERRAIN_COLOR[t.terrain];
-        ctx.fill();
-        // Kust (landhex vid hav): sandig kant. Flod: blå ådra genom hexen.
-        if (t.river) {
-          hexPath(px, py, HEX * 0.94);
-          ctx.strokeStyle = "rgba(90,170,225,0.95)";
-          ctx.lineWidth = 2.4;
-          ctx.stroke();
-        } else if (t.coast) {
-          hexPath(px, py, HEX * 0.94);
-          ctx.strokeStyle = "rgba(228,205,140,0.85)";
-          ctx.lineWidth = 1.6;
-          ctx.stroke();
+        let [r, g, b] = TERRAIN_RGB[t.terrain];
+        if (t.coast) {
+          r = mix(r, SAND[0], 0.28);
+          g = mix(g, SAND[1], 0.28);
+          b = mix(b, SAND[2], 0.28);
         }
-        if (t.resource) {
-          ctx.font = `${HEX}px serif`;
-          ctx.fillText(RESOURCE_GLYPH[t.resource], px, py + 1);
+        const j = (cellHash(x, y) - 0.5) * 2 * JITTER;
+        octx.fillStyle = `rgb(${clamp255(r + j)},${clamp255(g + j)},${clamp255(b + j)})`;
+        hexPathOn(octx, px, py, HEX * 1.03);
+        octx.fill();
+      }
+    }
+    // 3. Floder som slingrande kurvor (0.15 Steg 2). Ansluter till mynningen (havet).
+    drawRiversOn(octx);
+    // 4. Resursglyfer (små; blir läsbara vid inzoomning via CSS-transformen).
+    octx.fillStyle = "#10131a";
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        const t = map.tiles[y * map.width + x];
+        if (!t.resource) continue;
+        const { px, py } = hexCenter({ x, y });
+        octx.font = `${HEX * 1.15}px serif`;
+        octx.fillText(RESOURCE_GLYPH[t.resource], px, py + 0.5);
+      }
+    }
+    // 5. Rutnät (dev-toggle): tunn hex-kontur så man KAN inspektera cellerna vid behov.
+    if (showGrid) {
+      octx.strokeStyle = "rgba(0,0,0,0.16)";
+      octx.lineWidth = 0.4;
+      for (let y = 0; y < map.height; y++) {
+        for (let x = 0; x < map.width; x++) {
+          const { px, py } = hexCenter({ x, y });
+          hexPathOn(octx, px, py, HEX);
+          octx.stroke();
         }
       }
     }
+  }
+
+  /** Ritar flodårorna som mjuka kurvor genom cellcentrumen (kvadratiska via mittpunkter). */
+  function drawRiversOn(octx: CanvasRenderingContext2D): void {
+    const map = controller.map;
+    const paths = riverPaths(map);
+    octx.strokeStyle = "rgba(90,170,225,0.9)";
+    octx.lineWidth = Math.max(1.2, HEX * 0.5);
+    octx.lineCap = "round";
+    octx.lineJoin = "round";
+    for (const p of paths) {
+      if (p.cells.length < 2) continue;
+      const pts = p.cells.map((i) => hexCenter({ x: i % map.width, y: Math.floor(i / map.width) }));
+      octx.beginPath();
+      octx.moveTo(pts[0].px, pts[0].py);
+      // Mjuk kurva: dra kvadratiska segment med cellcentrum som kontrollpunkter och
+      // mittpunkterna mellan grannar som ändpunkter → åran slingrar utan hörn.
+      for (let i = 1; i < pts.length - 1; i++) {
+        const mx = (pts[i].px + pts[i + 1].px) / 2;
+        const my = (pts[i].py + pts[i + 1].py) / 2;
+        octx.quadraticCurveTo(pts[i].px, pts[i].py, mx, my);
+      }
+      const last = pts[pts.length - 1];
+      octx.lineTo(last.px, last.py);
+      octx.stroke();
+    }
+  }
+
+  function drawMap(): void {
+    // Rita om det statiska lagret bara när det är smutsigt (ny karta / rutnäts-toggle).
+    if (staticDirty) {
+      renderStaticLayer(offctx);
+      staticDirty = false;
+    }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(off, 0, 0);
+
     const state = controller.state;
     const own = controller.ownCities(state);
     const rivals = controller.rivalCities(state);
@@ -309,7 +426,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       if (!c.pos) continue;
       const { px, py } = cityPixel(c.pos);
       const isHub = (c.role ?? "hub") === "hub";
-      const r = isHub ? HEX * 0.62 : HEX * 0.48;
+      const r = isHub ? MARK * 0.62 : MARK * 0.48;
       ctx.beginPath();
       ctx.arc(px, py, r, 0, Math.PI * 2);
       ctx.fillStyle = "#9b6ee8";
@@ -319,7 +436,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       ctx.stroke();
       if (isHub) drawMarketRing(px, py, r, c.id);
       ctx.fillStyle = "#efe6ff";
-      ctx.font = `bold ${isHub ? HEX : HEX * 0.8}px sans-serif`;
+      ctx.font = `bold ${isHub ? MARK : MARK * 0.8}px sans-serif`;
       ctx.fillText(isHub ? "★" : "☆", px, py + 1);
       drawTierLabel(c, px, py);
     }
@@ -329,7 +446,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       if (!c.pos) continue;
       const { px, py } = cityPixel(c.pos);
       const isHub = (c.role ?? "hub") === "hub";
-      const r = isHub ? HEX * 0.62 : HEX * 0.48;
+      const r = isHub ? MARK * 0.62 : MARK * 0.48;
       ctx.beginPath();
       ctx.arc(px, py, r, 0, Math.PI * 2);
       ctx.fillStyle = c.id === selectedCity ? "#ffd76a" : "#e8b13a";
@@ -340,7 +457,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       // Hub = huvudmarknad: färgad marknadsring. Sub = mindre markör (auto-försörjer hubben).
       if (isHub) drawMarketRing(px, py, r, c.id);
       ctx.fillStyle = "#10131a";
-      ctx.font = `bold ${isHub ? HEX : HEX * 0.8}px sans-serif`;
+      ctx.font = `bold ${isHub ? MARK : MARK * 0.8}px sans-serif`;
       ctx.fillText(isHub ? "⚑" : "•", px, py + 1);
       drawTierLabel(c, px, py);
       drawPortBadge(c.id, px, py);
@@ -368,9 +485,9 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     const port = controller.playerPort(cityId);
     if (!port || port.level < 1) return;
     ctx.fillStyle = "#7fd0ff";
-    ctx.font = `${HEX * (0.6 + 0.18 * port.level)}px sans-serif`;
+    ctx.font = `${MARK * (0.6 + 0.18 * port.level)}px sans-serif`;
     ctx.textAlign = "center";
-    ctx.fillText("⚓", px + HEX * 0.75, py + HEX * 0.75);
+    ctx.fillText("⚓", px + MARK * 0.75, py + MARK * 0.75);
   }
 
   /** Prickad kopplingslinje sub → hub i marknadens färg (0.8). */
@@ -414,10 +531,10 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       const px = a.px + (b.px - a.px) * progress;
       const py = a.py + (b.py - a.py) * progress;
       ctx.beginPath();
-      ctx.arc(px, py, HEX * 0.3, 0, Math.PI * 2);
+      ctx.arc(px, py, MARK * 0.3, 0, Math.PI * 2);
       ctx.fillStyle = marketColor(f.hubId);
       ctx.fill();
-      ctx.font = `${Math.round(HEX * 0.82)}px serif`;
+      ctx.font = `${Math.round(MARK * 0.82)}px serif`;
       ctx.fillStyle = "#10131a";
       ctx.fillText(goodIcon(f.good), px, py);
     }
@@ -432,23 +549,23 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     const pop = Math.round(c.population);
     ctx.save();
     ctx.textAlign = "center";
-    ctx.font = `${HEX + 1}px sans-serif`;
-    ctx.fillText(TIER_GLYPH[tier], px, py - HEX * 1.25);
-    ctx.font = `bold ${Math.round(HEX * 0.82)}px sans-serif`;
+    ctx.font = `${MARK + 1}px sans-serif`;
+    ctx.fillText(TIER_GLYPH[tier], px, py - MARK * 1.25);
+    ctx.font = `bold ${Math.round(MARK * 0.82)}px sans-serif`;
     ctx.fillStyle = "#f4ecd8";
     ctx.strokeStyle = "rgba(10,14,20,0.85)";
     ctx.lineWidth = 3;
-    ctx.strokeText(String(pop), px, py + HEX * 1.7);
-    ctx.fillText(String(pop), px, py + HEX * 1.7);
+    ctx.strokeText(String(pop), px, py + MARK * 1.7);
+    ctx.fillText(String(pop), px, py + MARK * 1.7);
     // Migrationsriktning (0.10): en subtil pil bredvid pop — ▲ drar folk (obesatta jobb),
     // ▼ tappar folk (överbefolkad). Så spelaren SER varför en stad växer/krymper.
     const gap = c.employment?.gap;
     if (gap !== undefined && Math.abs(gap) >= 3) {
-      ctx.font = `bold ${Math.round(HEX * 0.8)}px sans-serif`;
+      ctx.font = `bold ${Math.round(MARK * 0.8)}px sans-serif`;
       ctx.fillStyle = gap > 0 ? "#7ed07e" : "#e08a6a";
       const glyph = gap > 0 ? "▲" : "▼";
-      ctx.strokeText(glyph, px + HEX * 1.35, py + HEX * 1.7);
-      ctx.fillText(glyph, px + HEX * 1.35, py + HEX * 1.7);
+      ctx.strokeText(glyph, px + MARK * 1.35, py + MARK * 1.7);
+      ctx.fillText(glyph, px + MARK * 1.35, py + MARK * 1.7);
     }
     ctx.restore();
   }
@@ -534,9 +651,9 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
       }
       ctx.fillStyle = tint;
       ctx.beginPath();
-      ctx.arc(px, py, HEX * 0.34, 0, Math.PI * 2);
+      ctx.arc(px, py, MARK * 0.34, 0, Math.PI * 2);
       ctx.fill();
-      ctx.font = `${HEX}px serif`;
+      ctx.font = `${MARK}px serif`;
       ctx.fillStyle = "#10131a";
       ctx.fillText(goodIcon(d.good), px, py);
     }
@@ -1102,6 +1219,12 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     $("mv-debug-section").style.display = debug ? "" : "none";
     render();
   });
+  $("mv-grid").addEventListener("click", () => {
+    showGrid = !showGrid;
+    $("mv-grid").classList.toggle("btn-primary", showGrid);
+    staticDirty = true; // rita om det statiska lagret med/utan rutnät
+    render();
+  });
   $("mv-export").addEventListener("click", () => {
     const blob = new Blob([controller.ledgerCSV()], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -1120,6 +1243,12 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     canvas.height = canvasDims(controller).h;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
+    // Statiska lagret följer den nya kartans mått och ritas om vid nästa drawMap.
+    off.width = canvas.width;
+    off.height = canvas.height;
+    offctx.textAlign = "center";
+    offctx.textBaseline = "middle";
+    staticDirty = true;
     syncViewportAspect();
     fitToView(); // ny karta → passa in hela på nytt
     selectedCity = null;

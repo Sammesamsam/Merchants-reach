@@ -20,6 +20,7 @@ export {
   offsetToCube,
   cubeToOffset,
   countResources,
+  riverPaths,
   RESOURCE_YIELD,
 } from "./map";
-export type { GameMap, Tile, Terrain, Resource, MapGenParams, MapSizing, BalancedMap } from "./map";
+export type { GameMap, Tile, Terrain, Resource, MapGenParams, MapSizing, BalancedMap, RiverPath } from "./map";

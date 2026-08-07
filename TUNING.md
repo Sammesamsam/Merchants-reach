@@ -742,14 +742,36 @@ skalningsmatematiken (frakt per verklig sträcka, omland aggregerat) är invaria
 - `test:hinterland-density` — medel-omlandsvärde per läge k=3/k=1 ∈ [0.85, 1.15] (utan normalisering ~7×).
 - `test:resolution-invariant-founding` — FounderBot på klassisk landkarta: grundar ±1 och total pop × 0.4-2.5 vid k=1 vs k=3.
 
-### Kvar (Steg 2, EJ byggt — spec §5/§8)
+### Steg 2 — organisk generering + mjuk rendering (BYGGD)
 
-Organisk generering + mjuk rendering: fler brusoktaver, **slingrande floder** (spåra
-`downstream`; `test:rivers-meander`), resurskluster lika i yta, mjuk rendering utan synliga
-cellkanter + togglebart rutnät, `test:coastline-flikighet`/`test:terrain-coherence`. **Prestanda**
-(§8): k=3 = ~85k celler, gen ~1.6 s + rendering av 9× hexar → kräver optimering INNAN den spelbara
-kartan (`mapGame.ts`) flippas till k=3 (behålls k=1 tills Steg 2). Startvärde `k` (2 vs 3) avgörs då.
-Arkipelag-brus (netWorth ovan) tunas med kart-kvalitet + ev. hamn-byggheuristik i `FounderBot`.
+**Beslut (Samuel):** spelbar karta flippad till **k=3**; k=1 **bit-identiskt bevarat** (bäst
+långsiktigt — regressionsnätet intakt). Det organiska UTSEENDET görs k-agnostiskt i RENDERING
+(ingen test/data-churn); äkta gen-data-tillägg (extra fBm-oktaver) är GATEADE till k>1.
+
+- **Generering (map.ts):** `buildArchipelagoElevation` får två extra hög-frekventa fBm-oktaver
+  (`cell ≈ minDim/72` amp 0.13, `minDim/115` amp 0.07) **bara vid k>1** → flikigare kust på den
+  finkorniga kartan; k=1 konsumerar ingen extra RNG → bit-identiskt. Ny ren funktion `riverPaths`
+  spårar flodårorna som ordnade polylinjer (källa→mynning via lägsta-höjd-nedström) — ingen
+  gen-ändring, används av både rendering och test.
+- **Rendering (mapView.ts):** `HEX = BASE_HEX / k` (finkorniga celler ryms i samma pixelyta);
+  `MARK = max(HEX, 9)` golv så städer/etiketter syns vid k=3 (MARK≡HEX vid k=1). **Statiskt
+  terränglager** cachat till offscreen-canvas (renderas EN gång, blit per frame) — nyckeln till
+  prestanda: annars ~85k hexpolygoner varje tick. Mjuk fyllning (hexar ×1.03 = sömlöst + seedad
+  ljushets-jitter ±11 = organisk textur), kustceller blandade 28 % mot sand (mjuk strand),
+  floder som slingrande kurvor (quadratic genom cellcentrum), **togglebart rutnät** (▦-knapp,
+  dev), resursglyfer läsbara vid inzoomning. Blitt-lagret markeras smutsigt vid ny karta/toggle.
+- **Verifierat i browsern:** k=3-kartan läses som ett landskap (ingen urskiljbar hexruta),
+  organiska kuster/floder, städer synliga; sim kör smidigt i 4× (dag 0→180 på sekunder,
+  rivalen handlar och växer 15k→16,7k). Kartgenerering ~engångs 1,6 s.
+- **Fas-2-tester (`organic.test.ts`, 4 st):** `test:coastline-flikighet` (största ön roughness
+  > 6 = ej cirkel), `test:rivers-meander` (k=2: längsta åra ≥ 5 celler, max sinuositet > 1.15),
+  `test:terrain-coherence` (skog/kullar/berg-koherens > 0.6 = kluster ej brus), determinism.
+
+### Kvar (framtida — utanför 0.15)
+
+Bot-hamnheuristik (`FounderBot`/`RivalBot` bygger hamnar → jämnare arkipelag-ekonomi vid k=3),
+ev. re-render-baserad skarp zoom (nu CSS-transform), legend-komprimering i smal vy. Klassiska
+generatorn (`generateMap`) kvar som referens (avveckling = eget städjobb).
 
   `tools`, och TVINGAR leverans varje tick → mäter TRANSPORTTIDEN (land = full, vatten =
   `round(travelTime × 0.5)`) oberoende av varans marginal. Vatten-dominanströskeln 0.5 → 0.45

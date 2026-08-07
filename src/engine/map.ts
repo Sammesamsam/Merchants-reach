@@ -784,6 +784,65 @@ export function countResources(map: GameMap): Record<Resource, number> {
   return counts;
 }
 
+/** En sammanhängande flodåra i ordning källa→mynning (hex-index inkl. ev. mynnings-hav). */
+export interface RiverPath {
+  cells: number[];
+}
+
+/**
+ * Extraherar flodårorna som ORDNADE polylinjer (0.15 Steg 2 — för slingrande rendering +
+ * `test:rivers-meander`). REN funktion, ingen genereringsändring: för varje flod-cell härleds
+ * nedströmsgrannen (lägsta höjd bland grannarna, som accumulateFlow) och kedjor byggs från
+ * KÄLLOR (flod-celler dit ingen annan flod-cell rinner) längs nedströms tills floden når hav
+ * eller slutar. Sista cellen kan vara ett hav (mynning) så åran ansluter visuellt till sjön.
+ * Merge-punkter delas av flera kedjor (rendering ok). Deterministisk (ingen RNG).
+ */
+export function riverPaths(map: GameMap): RiverPath[] {
+  const { width } = map;
+  const total = width * map.height;
+  const downstream = new Int32Array(total).fill(-1);
+  const isRiver = (i: number): boolean => map.tiles[i].river;
+  // Nedströmsgranne för varje flod-cell = lägsta grannen (hav räknas som utlopp/mynning).
+  for (let i = 0; i < total; i++) {
+    if (!isRiver(i)) continue;
+    const q = i % width;
+    const r = Math.floor(i / width);
+    let best = -1;
+    let bestE = map.tiles[i].elevation;
+    for (const [nq, nr] of neighbors(map, q, r)) {
+      const ni = idx(width, nq, nr);
+      const e = map.tiles[ni].elevation;
+      if (e < bestE) {
+        bestE = e;
+        best = ni;
+      }
+    }
+    downstream[i] = best; // −1 = lokalt minimum; annars flod-cell eller hav (mynning)
+  }
+  // Källa = flod-cell utan uppström (ingen annan flod-cell rinner in i den).
+  const hasUpstream = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    if (isRiver(i) && downstream[i] >= 0 && isRiver(downstream[i])) hasUpstream[downstream[i]] = 1;
+  }
+  const paths: RiverPath[] = [];
+  for (let i = 0; i < total; i++) {
+    if (!isRiver(i) || hasUpstream[i]) continue;
+    const cells: number[] = [i];
+    const seen = new Set<number>([i]);
+    let cur = i;
+    while (true) {
+      const d = downstream[cur];
+      if (d < 0 || seen.has(d)) break;
+      cells.push(d);
+      if (!isRiver(d)) break; // nådde mynning (hav) → ta med slutpunkten och stanna
+      seen.add(d);
+      cur = d;
+    }
+    if (cells.length >= 2) paths.push({ cells });
+  }
+  return paths;
+}
+
 // ---- SE-Asien-arketyp: generator + grafmått (0.12 "Sundet", §2-4) ----------
 
 /** Sammanhängande landkomponenter (index-listor per komponent), störst först. */
@@ -1040,7 +1099,7 @@ function smoothStep(t: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function buildArchipelagoElevation(map: { width: number; height: number }, rng: Rng): number[] {
+function buildArchipelagoElevation(map: { width: number; height: number }, rng: Rng, resolution = 1): number[] {
   const { width, height } = map;
   const total = width * height;
   const elev = new Float64Array(total);
@@ -1054,6 +1113,13 @@ function buildArchipelagoElevation(map: { width: number; height: number }, rng: 
     { cell: Math.max(3.5, minDim / 28), amp: 0.36 },
     { cell: Math.max(2.5, minDim / 46), amp: 0.2 },
   ];
+  // 0.15 Steg 2: extra hög-frekventa fBm-oktaver ger FLIKIGARE kust (sub-hex-detalj) på den
+  // finkorniga kartan. GATEAT k>1 → de konsumerar rng bara då → k=1-kartan är BIT-IDENTISK
+  // (hård invariant). Små amplituder → makroformerna (öar/sund) rörs inte, bara kustranden.
+  if (resolution > 1) {
+    octaves.push({ cell: Math.max(2, minDim / 72), amp: 0.13 });
+    octaves.push({ cell: Math.max(2, minDim / 115), amp: 0.07 });
+  }
   for (const oc of octaves) {
     const gw = Math.ceil(width / oc.cell) + 2;
     const gh = Math.ceil(height / oc.cell) + 2;
@@ -1141,7 +1207,7 @@ export function generateSeaMap(seed: number, params: MapGenParams): GameMap {
   const total = width * height;
 
   // 1. Organiskt fBm-höjdfält → hav.
-  const elev = buildArchipelagoElevation(map, rng);
+  const elev = buildArchipelagoElevation(map, rng, resolution);
   const seaLevel = seaLevelForFraction(elev, waterFraction);
   const water: boolean[] = new Array(total);
   for (let i = 0; i < total; i++) water[i] = elev[i] <= seaLevel;

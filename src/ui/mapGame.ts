@@ -14,6 +14,8 @@ import { GOODS } from "../engine/types";
 import type { Good, GameState, RouteState, BuildingState, BuildingKind, ColonyBuilding, GoodMap, SubmarketFlow } from "../engine/types";
 import { profileFromHinterland, hexDistance, hasWaterAccess, RESOURCE_YIELD } from "../engine/map";
 import type { GameMap } from "../engine/map";
+import { analyzeResourceControl, analyzeImportDependence } from "../engine/controlAnalysis";
+import type { ResourceControlAnalysis, CityImportDependence } from "../engine/controlAnalysis";
 import { BuildingLedger } from "../telemetry/buildingLedger";
 import type { BuildingStat, LedgerEvent } from "../telemetry/buildingLedger";
 import { buildBotContext } from "../bots/harness";
@@ -25,6 +27,14 @@ export const MAP_START_CASH = 15_000;
 
 /** AI-motståndaren (0.5 "Rivalen"): egen kassa/städer/rutter, samma regler. */
 export const RIVAL_ID = "rival";
+
+export interface StrategicControlSummary {
+  ownCities: number;
+  ownMarkets: number;
+  activeRoutes: number;
+  connectedCities: number;
+  ports: number;
+}
 
 /** Svenska etiketter för colony-byggnadstyper (0.16). */
 export const COLONY_KIND_LABEL: Record<BuildingKind, string> = {
@@ -116,6 +126,34 @@ export class MapController {
   /** AI-motståndarens grundade städer (0.5). */
   rivalCities(state = this.state) {
     return state.cities.filter((c) => c.pos && c.owner === RIVAL_ID);
+  }
+
+  /** Härledd översikt av spelarens nätverkskontroll för kartans UI. */
+  strategicControl(state = this.state): StrategicControlSummary {
+    const own = this.ownCities(state);
+    const routes = this.playerRoutes(state).filter((r) => r.active);
+    const connected = new Set<string>();
+    for (const route of routes) {
+      connected.add(route.from);
+      connected.add(route.to);
+    }
+    const markets = new Set(own.map((city) => city.marketId ?? city.id));
+    const ports = state.ports.filter((port) => port.ownerId === PLAYER_ID && port.level > 0).length;
+    return {
+      ownCities: own.length,
+      ownMarkets: markets.size,
+      activeRoutes: routes.length,
+      connectedCities: connected.size,
+      ports,
+    };
+  }
+
+  resourceControl(state = this.state): ResourceControlAnalysis {
+    return analyzeResourceControl(state, this.config);
+  }
+
+  importDependence(state = this.state): CityImportDependence[] {
+    return analyzeImportDependence(state, this.config);
   }
 
   /** AI-motståndarens rutter (0.5). */

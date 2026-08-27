@@ -1031,6 +1031,12 @@ body.map-mode .stats {
   color: var(--gold);
   font-variant-numeric: tabular-nums;
 }
+.mv-toolbar .stat.mv-control .stat-value {
+  color: var(--green);
+}
+.mv-toolbar .stat.mv-control {
+  min-width: 170px;
+}
 .mv-seed input {
   width: 64px;
   background: var(--bg-2);

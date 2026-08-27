@@ -9,10 +9,17 @@ En prototyp av ett handels-/ekonomispel. En **deterministisk, DOM-fri simulering
 (`src/engine`) driver en marknads-/stadsekonomi; ett tunt vanilla-TS-UI (`src/ui`) spelar upp
 den; botar (`src/bots`) och scenarier (`src/scenario`) verifierar speldesign-hypoteser via tester.
 
-Spelaren är **strukturbyggare** (pivot 0.2): aktiverar rutter och ingriper (pausa/återuppta/
-prioritera/tvinga leverans). INTE manuell köp/sälj.
+Spelaren är **strukturbyggare** (pivot 0.2): placerar och specialiserar städer, bygger nätverk,
+aktiverar rutter och ingriper (pausa/återuppta/prioritera/tvinga leverans). INTE manuell köp/sälj
+som huvudloop.
 
+Den aktuella visionen och prioriteringen finns i [`docs/vision-och-roadmap.md`](docs/vision-och-roadmap.md).
 Design och milstolpshistorik finns i [`docs/`](docs/) och [`TUNING.md`](TUNING.md).
+
+Den överordnade spelidén är att spelaren placerar strategiska städer, skapar resursmonopol,
+kontrollerar handelsrutter och påverkar priser genom ett nätverk av ömsesidigt beroende städer.
+Nya funktioner ska förstärka stadsplanering, specialisering, nätverkskontroll eller ett begripligt
+dominansmål. Militär och andra sena system får inte ersätta den ekonomiska kärnloopen.
 
 ## Kommandon
 

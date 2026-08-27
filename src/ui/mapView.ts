@@ -136,6 +136,7 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
         <div class="stat"><span class="stat-label">Nettoförmögenhet</span><span class="stat-value" id="mv-networth">—</span></div>
         <div class="stat"><span class="stat-label">Kassa</span><span class="stat-value" id="mv-cash">—</span></div>
         <div class="stat"><span class="stat-label">Dag</span><span class="stat-value" id="mv-day">0</span></div>
+        <div class="stat mv-control"><span class="stat-label">Ditt nätverk</span><span class="stat-value" id="mv-control-cities">—</span><span class="stat-sub" id="mv-control-detail"></span><span class="stat-sub" id="mv-control-power"></span></div>
         <div class="stat mv-rival"><span class="stat-label">★ Rivalen</span><span class="stat-value" id="mv-rival-nw">—</span><span class="stat-sub" id="mv-rival-lead"></span></div>
       </div>
       <div class="mv-modes">
@@ -1143,11 +1144,28 @@ export function mountMapView(root: HTMLElement, seed: number): () => void {
     $("mv-day").textContent = String(controller.state.tick);
     $("mv-cash").textContent = money(controller.cash());
     targetNetWorth = controller.netWorth();
+    renderControl();
     renderRival();
     renderSide();
     renderRoutes();
     renderLog();
     renderCausal();
+  }
+
+  /** Nätverkets omfattning är en konkret strategisignal, inte ett slutmålspoängtal. */
+  function renderControl(): void {
+    const control = controller.strategicControl();
+    $("mv-control-cities").textContent = `${control.ownCities} ${control.ownCities === 1 ? "stad" : "städer"}`;
+    $("mv-control-detail").textContent = `${control.ownMarkets} marknad${control.ownMarkets === 1 ? "" : "er"} · ${control.activeRoutes} aktiva rutter · ${control.ports} hamn${control.ports === 1 ? "" : "ar"}`;
+    const resourceControl = controller.resourceControl();
+    const player = resourceControl.byOwner.find((owner) => owner.ownerId === "player");
+    const strongest = player
+      ? Object.entries(player.shareByGood).reduce<{ good: string; share: number } | null>((best, [good, share]) =>
+        !best || share > best.share ? { good, share } : best, null)
+      : null;
+    $("mv-control-power").textContent = strongest && strongest.share > 0
+      ? `starkast kontroll: ${strongest.good} ${Math.round(strongest.share * 100)}%`
+      : "ingen egen produktionskontroll ännu";
   }
 
   /** Rival-panel (0.5): relativ förmögenhet (kapplöpning) + senaste händelse. */

@@ -13,6 +13,12 @@ npm test         # Kör hela testsviten (vitest)
 npm run typecheck  # Typkontroll (app + node-verktyg)
 ```
 
+## Riktning
+
+Den överenskomna visionen och utvecklingsordningen finns i
+[`docs/vision-och-roadmap.md`](docs/vision-och-roadmap.md). Kort sagt: placera strategiska städer,
+skapa resursmonopol, kontrollera handelsrutter och växla från lokal handel till ekonomisk dominans.
+
 ## Struktur
 
 | Mapp | Innehåll |
@@ -21,7 +27,7 @@ npm run typecheck  # Typkontroll (app + node-verktyg)
 | `src/bots` | AI-motståndare och testbotar. |
 | `src/scenario` | Scenariokörning, metrik, telemetri. |
 | `src/ui` | Vanilla-TS-gränssnitt (hex-karta, paneler, loop). |
-| `docs/` | Milstolps- och designdokument (`prototyp-0.x-*.md`). |
+| `docs/` | Vision, roadmap samt milstolps- och designdokument. |
 | `TUNING.md` | Balans-/tuningnoteringar per milstolpe. |
 
 ## För AI-agenter

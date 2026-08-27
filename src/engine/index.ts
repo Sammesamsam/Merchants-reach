@@ -2,6 +2,8 @@ export * from "./types";
 export { Rng } from "./rng";
 export { Engine, createEngine } from "./engine";
 export { createDefaultConfig, createMapConfig } from "./config";
+export { analyzeResourceControl, analyzeImportDependence, analyzeStrategicControl } from "./controlAnalysis";
+export type { CityImportDependence, OwnerResourceControl, ResourceControlAnalysis } from "./controlAnalysis";
 export {
   generateMap,
   resolveMap,

@@ -6,7 +6,12 @@
 
 ## 1. Vision
 
-Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsimperium i ett kungadöme under perioden 1400–1700. Spelaren grundar städer, utvinner och förädlar resurser, och konkurrerar med andra spelare (AI eller människor) genom handel, marknadsspel och ekonomisk krigföring — aldrig militärt våld. Teknologisk utveckling förlänger spelarens räckvidd steg för steg, från lokal byteshandel till interkontinental handel utanför kartans gränser.
+Ett ekonomiskt strategi- och territoriebyggarspel i långsam realtid där spelaren bygger ett
+handelsimperium i ett kungadöme under perioden 1400–1700. Spelaren placerar strategiska städer,
+utvinner och förädlar resurser och bygger ett nätverk som skapar monopol, kontrollerar handelsrutter
+och påverkar priser. Konflikten är i första hand ekonomisk; en eventuell militär dimension hör hemma
+sent i spelet och ska främst säkra eller bryta ekonomisk kontroll. Teknologisk utveckling förlänger
+spelarens räckvidd steg för steg, från lokal byteshandel till interkontinental handel utanför kartans gränser.
 
 **Inspirationskällor och vad som lånas:**
 
@@ -20,25 +25,28 @@ Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsi
 
 ## 2. Kärnloop
 
-1. Grunda stad nära resurser
-2. Utvinn råvaror
-3. Förädla eller sälj
-4. Återinvestera i teknologi, byggnader och nya städer
-5. Räckvidden växer → större marknad, nya varor, nya konkurrenter
-6. Repeat — tills en spelare vinner
+1. Läs kartan och välj ett strategiskt läge
+2. Grunda och bygg upp en specialiserad stad
+3. Utvinn råvaror och förädla eller sälj
+4. Koppla städer med autonoma handelsrutter och nödvändig infrastruktur
+5. Skapa monopol, kontrollera flaskhalsar och påverka priser
+6. Återinvestera i byggnader, nya städer och teknologi
+7. Repeat — tills en spelare når ekonomisk dominans eller vinner vid spelets slut
 
 ## 3. Spelarens roll
 
 **Kärnsyssla (automatiseras aldrig):**
-- Läsa marknader, spekulera, agera på pristrender
-- Lägga bud i kronans auktioner (mark, resurser, städer, privilegier)
-- Besluta var nästa stad grundas och vilken teknologi som prioriteras
+- Läsa karta, marknader, beroenden och pristrender
+- Besluta var nästa stad grundas och vilken resurs eller handelsväg den ska kontrollera
+- Placera och specialisera byggnader, samt prioritera teknologi och infrastruktur
+- Välja när nätverket ska expandera, konsolideras eller användas för att påverka marknaden
 
 **Automatiserbart (EU5-stil, valfritt):**
 - Stadsoptimering (produktion, byggnadsval)
 - Handelsrutter och logistik (karavaner/skepp sköter sig själva, handpillbart för marginaler)
 
-**Designprincip:** Automation får aldrig vara strikt bättre eller strikt sämre än manuell styrning — spelet ska alltid erbjuda ett "viktigare beslut" att flytta uppmärksamheten till.
+**Designprincip:** Automation får aldrig vara strikt bättre eller strikt sämre än manuell styrning —
+spelet ska alltid erbjuda ett viktigare strukturellt beslut att flytta uppmärksamheten till.
 
 ## 4. Tempo och format
 
@@ -47,7 +55,7 @@ Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsi
 
 ## 5. Ram och konfliktmodell
 
-- Spelet utspelar sig inom ett **kungadöme** där kronans fred förbjuder våld mellan spelare
+- Spelet utspelar sig inom ett **kungadöme** där kronans fred håller den tidiga konflikten ekonomisk; en eventuell militär dimension hör hemma sent i spelet
 - **Kronan som neutral aktör:** auktionerar ut mark, säljer privilegier och monopolcharter, beskattar, lägger beställningar
 - **Konflikt är ekonomisk:** budgivning om land och resurser, prisdumpning, uppköp, marknadsmanipulation
 - Land tas via **auktioner** — vill du ha någon annans mark får du bjuda över
@@ -61,9 +69,10 @@ Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsi
 
 ## 7. Vinstvillkor
 
-1. **Primärt: Uppköpsseger** — när kompanier med andelar existerar kan spelare köpa majoritet i konkurrenter (Offworld-mekaniken, tematiskt förankrad i tidsperioden)
-2. **Fallback: Rikast vid spelets slut** — tematiskt ramad, t.ex. "kronan utser Rikets Handelsfurste år 1700"
-3. **Möjlig krydda: Kronans gunst** — poäng för att uppfylla kungliga beställningar (ger sekundära mål för spelare som inte leder ekonomiskt)
+1. **Primärt: Ekonomisk dominans** — kontroll över strategiska resurser, handelsrutter, marknader och ekonomiska beroenden
+2. **Senare fördjupning: Uppköpsseger** — när kompanier med andelar existerar kan spelare köpa majoritet i konkurrenter
+3. **Fallback: Rikast vid spelets slut** — tematiskt ramad, t.ex. "kronan utser Rikets Handelsfurste år 1700"
+4. **Möjlig krydda: Kronans gunst** — poäng för att uppfylla kungliga beställningar (ger sekundära mål för spelare som inte leder ekonomiskt)
 
 ## 8. Marknad och prissättning
 
@@ -332,7 +341,10 @@ Ett ekonomiskt strategispel i långsam realtid där spelaren bygger ett handelsi
 
 ## 22. Öppna frågor
 
-*Inga större öppna frågor — alla kärnsystem designade. Nästa steg: prototyp/speltest av delsystem (prissättning först?).*
+Den aktuella prioriteringen och de kvarvarande designfrågorna finns i
+[`docs/vision-och-roadmap.md`](docs/vision-och-roadmap.md). Nästa milstolpe är strategisk kontroll:
+resursandelar, monopol, importberoenden och kritiska handelslänkar. Full militär, krona,
+teknologiträd, multiplayer och kompani/uppköp väntar tills stads- och handelsloopen bär dem.
 
 ---
 
